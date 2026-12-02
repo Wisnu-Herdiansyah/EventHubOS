@@ -188,6 +188,17 @@ export default async function RegistrationsPage({
         />
       </div>
 
+      {summary.erased > 0 ? (
+        // ADR-0074: the counts above still include them.
+        <Notice>
+          {summary.erased === 1
+            ? 'One person’s details were deleted'
+            : `${summary.erased.toLocaleString('en')} people’s details were deleted`}{' '}
+          under your organization’s retention setting. They still count in the numbers above but no
+          longer appear in the list or downloads.
+        </Notice>
+      ) : null}
+
       {!list ? (
         <Notice>
           Only Owners, Admins, Event managers and Registration managers can see attendee details.

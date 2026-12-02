@@ -87,6 +87,13 @@ export const publicHandleSchema = z
   )
   .refine((h) => !RESERVED_HANDLES.has(h), 'This address is reserved. Choose another.');
 
+/** ADR-0074: how long attendee personal data is kept after an event ends. */
+export const ATTENDEE_RETENTION_MONTHS = [3, 6, 12, 24] as const;
+export type AttendeeRetentionMonths = (typeof ATTENDEE_RETENTION_MONTHS)[number];
+const attendeeRetentionMonths = z
+  .union(ATTENDEE_RETENTION_MONTHS.map((m) => z.literal(m)))
+  .meta({ id: 'AttendeeRetentionMonths' });
+
 const organizationSchema = z
   .object({
     id: uuid,
@@ -103,6 +110,8 @@ const organizationSchema = z
     publicHandle: z.string().nullable(),
     /** Owners and Admins must use two-step verification to work in this organization (ADR-0024). */
     requireMfaForAdmins: z.boolean(),
+    /** Months attendee personal data is kept after an event ends (ADR-0074). */
+    attendeeRetentionMonths: attendeeRetentionMonths,
     /**
      * True when the caller is an Owner or Admin who must set up two-step verification before
      * anything else in this organization is available to them.
@@ -136,10 +145,11 @@ interface OrganizationRow {
   billing_contact_email: string | null;
   public_handle: string | null;
   require_mfa_for_admins: boolean;
+  attendee_retention_months: number;
 }
 
 const ORGANIZATION_COLUMNS =
-  'id, display_name, legal_name, locale, timezone, status, created_at, version, billing_contact_name, billing_contact_email, public_handle, require_mfa_for_admins';
+  'id, display_name, legal_name, locale, timezone, status, created_at, version, billing_contact_name, billing_contact_email, public_handle, require_mfa_for_admins, attendee_retention_months';
 
 function toOrganizationDto(
   row: OrganizationRow,
@@ -158,6 +168,7 @@ function toOrganizationDto(
     version: row.version,
     publicHandle: row.public_handle,
     requireMfaForAdmins: row.require_mfa_for_admins,
+    attendeeRetentionMonths: row.attendee_retention_months as AttendeeRetentionMonths,
     mfaSetupRequired,
     ...(roleHasPermission(role, 'billing.read')
       ? { billingContact: { name: row.billing_contact_name, email: row.billing_contact_email } }
@@ -176,6 +187,8 @@ const updateOrganizationBody = z
     publicHandle: publicHandleSchema.nullable().optional(),
     /** Turning this on requires the caller to have two-step verification (ADR-0024). */
     requireMfaForAdmins: z.boolean().optional(),
+    /** Applies to every event from then on, past ones included (ADR-0074). */
+    attendeeRetentionMonths: attendeeRetentionMonths.optional(),
     billingContact: z
       .object({ name: z.string().trim().min(1).max(200), email: emailSchema })
       .strict()
@@ -196,6 +209,7 @@ const FIELD_PERMISSIONS: Record<string, Permission> = {
   timezone: 'organization.manage',
   publicHandle: 'organization.manage',
   requireMfaForAdmins: 'organization.manage',
+  attendeeRetentionMonths: 'organization.manage',
   billingContact: 'billing.manage',
 };
 
@@ -451,8 +465,9 @@ export function organizationRoutes(pool: Pool, options: OrganizationRouteOptions
                 const current = await client.query<{
                   version: number;
                   require_mfa_for_admins: boolean;
+                  attendee_retention_months: number;
                 }>(
-                  'SELECT version, require_mfa_for_admins FROM eventhub.organization WHERE id = $1 FOR UPDATE',
+                  'SELECT version, require_mfa_for_admins, attendee_retention_months FROM eventhub.organization WHERE id = $1 FOR UPDATE',
                   [access.organizationId],
                 );
                 const mfaRequirementChanged =
@@ -503,6 +518,8 @@ export function organizationRoutes(pool: Pool, options: OrganizationRouteOptions
                   columns.push(['public_handle', body.publicHandle]);
                 if (body.requireMfaForAdmins !== undefined)
                   columns.push(['require_mfa_for_admins', body.requireMfaForAdmins]);
+                if (body.attendeeRetentionMonths !== undefined)
+                  columns.push(['attendee_retention_months', body.attendeeRetentionMonths]);
                 if (body.billingContact !== undefined) {
                   columns.push(['billing_contact_name', body.billingContact?.name ?? null]);
                   columns.push(['billing_contact_email', body.billingContact?.email ?? null]);
@@ -546,6 +563,15 @@ export function organizationRoutes(pool: Pool, options: OrganizationRouteOptions
                     fields,
                     ...(body.requireMfaForAdmins !== undefined
                       ? { requireMfaForAdmins: body.requireMfaForAdmins }
+                      : {}),
+                    // ADR-0074: a shorter period erases data sooner, so both values are kept.
+                    ...(body.attendeeRetentionMonths !== undefined
+                      ? {
+                          attendeeRetentionMonths: {
+                            from: current.rows[0]!.attendee_retention_months,
+                            to: body.attendeeRetentionMonths,
+                          },
+                        }
                       : {}),
                   },
                 });

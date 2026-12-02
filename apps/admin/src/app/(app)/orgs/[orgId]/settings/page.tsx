@@ -8,6 +8,7 @@ import {
   BillingContactForm,
   OrganizationProfileForm,
   PublicHandleForm,
+  RetentionForm,
   TwoStepRequirementForm,
 } from '@/components/org-forms';
 import { Card } from '@/components/ui/card';
@@ -160,6 +161,26 @@ export default async function OrganizationSettingsPage({
                 Organization address: <span className="text-mono">{siteOrigin}</span>
               </p>
             ) : null}
+          </Card>
+
+          <Card
+            title="Attendee data"
+            titleId="retention-heading"
+            description="How long people’s details are kept after each event."
+          >
+            {abilities.canEditProfile ? (
+              <RetentionForm
+                organizationId={orgId}
+                version={org.version}
+                idempotencyKey={newIdempotencyKey()}
+                months={org.attendeeRetentionMonths}
+              />
+            ) : (
+              <div className="stack-sm">
+                <p>{`${org.attendeeRetentionMonths} months after each event.`}</p>
+                <p className="field__hint">Owners and Admins can change how long it is kept.</p>
+              </div>
+            )}
           </Card>
 
           {abilities.canEditProfile ? (

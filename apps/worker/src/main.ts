@@ -28,6 +28,7 @@ import { sendDataDownloadEmailConsumer } from './consumers/send-data-download-em
 import { sendAnnouncementConsumer } from './consumers/send-announcement.ts';
 import { closeWaitlistsOnce } from './waitlist-closer.ts';
 import { sendEventRemindersOnce } from './event-reminders.ts';
+import { runRetentionOnce } from './retention.ts';
 import { sendFeedbackRequestsOnce } from './event-feedback.ts';
 import {
   sendRegistrationCancelledConsumer,
@@ -198,6 +199,22 @@ async function sendFeedbackRequests(): Promise<void> {
   }
 }
 
+/** Retention (ADR-0074): erase attendee data and delete platform records past their period. */
+const RETENTION_INTERVAL_MS = config.sweepIntervalMs;
+let lastRetentionAt = 0;
+async function applyRetention(): Promise<void> {
+  if (Date.now() - lastRetentionAt < RETENTION_INTERVAL_MS) return;
+  lastRetentionAt = Date.now();
+  try {
+    const pass = await runRetentionOnce(pool);
+    const purged = Object.values(pass.purged).reduce((n, v) => n + v, 0);
+    // Counts only: never who was erased.
+    if (pass.erased + purged > 0) logger.info({ ...pass }, 'retention pass');
+  } catch (error) {
+    logger.error({ err: error }, 'retention pass failed');
+  }
+}
+
 logger.info(
   {
     adapter: publisher.name,
@@ -218,6 +235,7 @@ while (!controller.signal.aborted) {
   await closeWaitlists();
   await sendReminders();
   await sendFeedbackRequests();
+  await applyRetention();
   await sleep(config.outbox.pollIntervalMs, undefined, { signal: controller.signal }).catch(
     () => undefined,
   );

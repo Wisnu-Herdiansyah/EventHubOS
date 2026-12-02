@@ -160,6 +160,29 @@ export async function updateBillingContactAction(
   );
 }
 
+const RETENTION_MONTHS = [3, 6, 12, 24] as const;
+
+/** ADR-0074: how long attendee personal data is kept after an event ends. */
+export async function updateRetentionAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const months = Number(formText(form, 'attendeeRetentionMonths'));
+  const attendeeRetentionMonths = RETENTION_MONTHS.find((m) => m === months);
+  if (!attendeeRetentionMonths) {
+    return {
+      ok: false,
+      message: 'Check the highlighted fields.',
+      fields: { attendeeRetentionMonths: 'Choose 3, 6, 12 or 24 months.' },
+    };
+  }
+  return saveOrganization(
+    form,
+    (current) =>
+      attendeeRetentionMonths !== current.attendeeRetentionMonths
+        ? { attendeeRetentionMonths }
+        : {},
+    `Attendee details are now kept for ${attendeeRetentionMonths} months after each event.`,
+  );
+}
+
 /** ADR-0024. The API refuses to turn it on for someone without two-step verification. */
 export async function updateTwoStepRequirementAction(
   _prev: FormState,

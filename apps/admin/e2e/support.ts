@@ -405,3 +405,37 @@ export async function publishLegalDocument(
     await client.end();
   }
 }
+
+/**
+ * Gives an event two attendees whose event ended `monthsAgo` months ago, then runs the retention
+ * erasure (ADR-0074) as the worker would (test database only). Only events ended months ago are
+ * affected, so tests running alongside are not.
+ */
+export async function eraseAfterRetention(
+  orgId: string,
+  eventId: string,
+  monthsAgo: number,
+): Promise<void> {
+  const { default: pg } = await import('pg');
+  const client = new pg.Client({ connectionString: process.env.E2E_FIXTURE_DATABASE_URL });
+  await client.connect();
+  try {
+    await client.query(
+      `UPDATE eventhub.event
+          SET starts_at = now() - make_interval(months => $2) - interval '2 hours',
+              ends_at = now() - make_interval(months => $2)
+        WHERE id = $1`,
+      [eventId, monthsAgo],
+    );
+    for (const name of ['Retained One', 'Retained Two']) {
+      await client.query(
+        `INSERT INTO eventhub.registration (organization_id, event_id, email, name, privacy_policy_url)
+         VALUES ($1, $2, $3, $4, 'https://example.com/privacy')`,
+        [orgId, eventId, `${randomUUID()}@example.test`, name],
+      );
+    }
+    await client.query('SELECT * FROM eventhub.retention_erase_attendee_data(1000)');
+  } finally {
+    await client.end();
+  }
+}

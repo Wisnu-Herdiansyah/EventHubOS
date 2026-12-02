@@ -156,7 +156,8 @@ export function announcementRoutes(pool: Pool): AnyRoute[] {
                 const statuses = audienceStatuses(body.audience);
                 const count = await client.query<{ n: number }>(
                   `SELECT count(*)::int AS n FROM eventhub.registration
-                    WHERE organization_id = $1 AND event_id = $2 AND status = ANY($3)`,
+                    WHERE organization_id = $1 AND event_id = $2 AND status = ANY($3)
+                      AND personal_data_erased_at IS NULL`,
                   [access.organizationId, params.eventId, statuses],
                 );
                 const n = count.rows[0]!.n;

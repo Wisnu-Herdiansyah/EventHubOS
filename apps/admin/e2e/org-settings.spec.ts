@@ -1,6 +1,8 @@
 import { expect, type Page } from '@playwright/test';
 import {
+  createEventViaApi,
   createOrgViaApi,
+  eraseAfterRetention,
   expectAccessible,
   joinAs,
   patchOrgViaApi,
@@ -149,4 +151,45 @@ test("another organization's settings page is not found", async ({ page }) => {
   const response = await page.goto(`/orgs/${orgId}/settings`);
   expect(response?.status()).toBe(404);
   await expect(page.getByText('Settings Tenant A')).toHaveCount(0);
+});
+
+test('an Owner chooses how long attendee details are kept, and erased attendees are explained (ADR-0074)', async ({
+  page,
+}) => {
+  const owner = await verifiedAccount('retention-owner');
+  const orgId = await createOrgViaApi(owner.token, 'Retention Org');
+  const eventId = await createEventViaApi(owner.token, orgId);
+  await signIn(page, owner.email);
+  await page.goto(`/orgs/${orgId}/settings`);
+  const retention = section(page, 'Attendee data');
+  const months = retention.getByLabel('Keep attendee details for');
+  await expect(months).toHaveValue('12');
+  await expectAccessible(page);
+
+  await months.selectOption('3');
+  await retention.getByRole('button', { name: 'Save retention' }).click();
+  await expect(
+    page.getByText('Attendee details are now kept for 3 months after each event.'),
+  ).toBeVisible();
+  await page.reload();
+  await expect(months).toHaveValue('3');
+
+  // An event that ended 4 months ago: its attendees' details are erased.
+  await eraseAfterRetention(orgId, eventId, 4);
+  await page.goto(`/orgs/${orgId}/events/${eventId}/registrations`);
+  await expect(
+    page.getByText('2 people’s details were deleted under your organization’s retention setting.', {
+      exact: false,
+    }),
+  ).toBeVisible();
+  await expect(page.getByText('Retained One')).toHaveCount(0);
+  await expectAccessible(page);
+
+  // A Billing admin sees the period without the control.
+  const billing = await joinAs(owner.token, orgId, 'retention-billing', 'billing_admin');
+  await signOut(page);
+  await signIn(page, billing.email);
+  await page.goto(`/orgs/${orgId}/settings`);
+  await expect(retention.getByText('3 months after each event.')).toBeVisible();
+  await expect(retention.getByLabel('Keep attendee details for')).toHaveCount(0);
 });

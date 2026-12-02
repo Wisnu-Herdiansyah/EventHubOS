@@ -130,6 +130,11 @@ const summarySchema = z
     pending: z.number().int(),
     /** Confirmed attendees who have been checked in (ADR-0028). */
     checkedIn: z.number().int(),
+    /**
+     * Registrations whose personal data was erased under the organization's retention setting
+     * (ADR-0074). They count in the totals above but no longer appear in lists or exports.
+     */
+    erased: z.number().int(),
     capacity: z.number().int().nullable(),
     /** Whether sign-ups join a waitlist once the event is full. */
     waitlist: z.boolean(),
@@ -314,7 +319,7 @@ async function decideRequest(
 ): Promise<{ result: 'decided'; row: RegistrationRow } | { result: 'not_pending' | 'not_found' }> {
   const current = await client.query<{ status: Status }>(
     `SELECT status FROM eventhub.registration
-      WHERE organization_id = $1 AND event_id = $2 AND id = $3 FOR UPDATE`,
+      WHERE organization_id = $1 AND event_id = $2 AND personal_data_erased_at IS NULL AND id = $3 FOR UPDATE`,
     [access.organizationId, eventId, registrationId],
   );
   const previous = current.rows[0]?.status;
@@ -807,6 +812,7 @@ export function registrationRoutes(pool: Pool): AnyRoute[] {
               waitlisted: number;
               pending: number;
               checked_in: number;
+              erased: number;
               capacity: number | null;
               waitlist: boolean;
               approval: boolean;
@@ -814,7 +820,7 @@ export function registrationRoutes(pool: Pool): AnyRoute[] {
               opens_at: Date | null;
               closes_at: Date;
             }>(
-              `SELECT c.confirmed, c.cancelled, c.waitlisted, c.pending, c.checked_in,
+              `SELECT c.confirmed, c.cancelled, c.waitlisted, c.pending, c.checked_in, c.erased,
                       (e.settings->'registration'->>'capacity')::int AS capacity,
                       coalesce((e.settings->'registration'->>'waitlist')::boolean, false)
                         AS waitlist,
@@ -832,7 +838,9 @@ export function registrationRoutes(pool: Pool): AnyRoute[] {
                                              AND r.waitlist_closed_at IS NULL)::int AS waitlisted,
                           count(*) FILTER (WHERE r.status = 'pending')::int AS pending,
                           count(*) FILTER (WHERE r.status = 'confirmed'
-                                             AND r.checked_in_at IS NOT NULL)::int AS checked_in
+                                             AND r.checked_in_at IS NOT NULL)::int AS checked_in,
+                          count(*) FILTER (WHERE r.personal_data_erased_at IS NOT NULL)::int
+                            AS erased
                      FROM eventhub.registration r WHERE r.event_id = e.id
                  ) c
                 WHERE e.organization_id = $1 AND e.id = $2`,
@@ -848,6 +856,7 @@ export function registrationRoutes(pool: Pool): AnyRoute[] {
                 waitlisted: r.waitlisted,
                 pending: r.pending,
                 checkedIn: r.checked_in,
+                erased: r.erased,
                 capacity: r.capacity,
                 waitlist: r.waitlist,
                 approval: r.approval,
@@ -893,7 +902,7 @@ export function registrationRoutes(pool: Pool): AnyRoute[] {
             const { rows } = await client.query<RegistrationRow>(
               `SELECT ${REGISTRATION_COLUMNS}
                  FROM eventhub.registration
-                WHERE organization_id = $1 AND event_id = $2
+                WHERE organization_id = $1 AND event_id = $2 AND personal_data_erased_at IS NULL
                   AND ($3::text IS NULL OR status = $3)
                   AND ${SEARCH_CONDITION}
                 ORDER BY CASE WHEN $3 IN ('waitlisted', 'pending') THEN created_at END,
@@ -988,7 +997,7 @@ export function registrationRoutes(pool: Pool): AnyRoute[] {
             const { rows } = await client.query<RegistrationRow>(
               `SELECT ${REGISTRATION_COLUMNS}
                  FROM eventhub.registration
-                WHERE organization_id = $1 AND event_id = $2
+                WHERE organization_id = $1 AND event_id = $2 AND personal_data_erased_at IS NULL
                   AND ($3::text IS NULL OR status = $3)
                   AND ${SEARCH_CONDITION}
                 ORDER BY created_at, id
@@ -1076,7 +1085,7 @@ export function registrationRoutes(pool: Pool): AnyRoute[] {
                 );
                 const current = await client.query<{ status: Status }>(
                   `SELECT status FROM eventhub.registration
-                    WHERE organization_id = $1 AND event_id = $2 AND id = $3 FOR UPDATE`,
+                    WHERE organization_id = $1 AND event_id = $2 AND personal_data_erased_at IS NULL AND id = $3 FOR UPDATE`,
                   [access.organizationId, params.eventId, params.registrationId],
                 );
                 const previous = current.rows[0]?.status;
@@ -1169,7 +1178,7 @@ export function registrationRoutes(pool: Pool): AnyRoute[] {
                   `UPDATE eventhub.registration
                       SET status = 'confirmed', promoted_at = now(), promoted_by = 'organizer'
                     WHERE organization_id = $1 AND event_id = $2 AND id = $3
-                      AND status = 'waitlisted'
+                      AND status = 'waitlisted' AND personal_data_erased_at IS NULL
                 RETURNING ${REGISTRATION_COLUMNS}`,
                   [access.organizationId, params.eventId, params.registrationId],
                 );
@@ -1177,7 +1186,7 @@ export function registrationRoutes(pool: Pool): AnyRoute[] {
                 if (!row) {
                   const exists = await client.query(
                     `SELECT 1 FROM eventhub.registration
-                      WHERE organization_id = $1 AND event_id = $2 AND id = $3`,
+                      WHERE organization_id = $1 AND event_id = $2 AND personal_data_erased_at IS NULL AND id = $3`,
                     [access.organizationId, params.eventId, params.registrationId],
                   );
                   if (exists.rowCount === 0) throw notFound('Registration');
@@ -1360,7 +1369,7 @@ export function registrationRoutes(pool: Pool): AnyRoute[] {
                 const note = body.note === '' ? null : body.note;
                 const current = await client.query<RegistrationRow>(
                   `SELECT ${REGISTRATION_COLUMNS} FROM eventhub.registration
-                    WHERE organization_id = $1 AND event_id = $2 AND id = $3 FOR UPDATE`,
+                    WHERE organization_id = $1 AND event_id = $2 AND personal_data_erased_at IS NULL AND id = $3 FOR UPDATE`,
                   [access.organizationId, params.eventId, params.registrationId],
                 );
                 const before = current.rows[0];
@@ -1457,7 +1466,7 @@ export function registrationRoutes(pool: Pool): AnyRoute[] {
               // Any status, so the door can say "cancelled"; only this organization's event.
               const t = await client.query<RegistrationRow>(
                 `SELECT ${REGISTRATION_COLUMNS} FROM eventhub.registration
-                  WHERE organization_id = $1 AND event_id = $2 AND id = $3`,
+                  WHERE organization_id = $1 AND event_id = $2 AND personal_data_erased_at IS NULL AND id = $3`,
                 [access.organizationId, params.eventId, query.ticket],
               );
               return {
@@ -1473,7 +1482,7 @@ export function registrationRoutes(pool: Pool): AnyRoute[] {
             const { rows } = await client.query<RegistrationRow>(
               `SELECT ${REGISTRATION_COLUMNS}
                  FROM eventhub.registration
-                WHERE organization_id = $1 AND event_id = $2 AND status = 'confirmed'
+                WHERE organization_id = $1 AND event_id = $2 AND personal_data_erased_at IS NULL AND status = 'confirmed'
                   AND ($3 = '' OR lower(name) LIKE '%' || $4 || '%' OR email LIKE $4 || '%')
                 ORDER BY lower(name), id
                 LIMIT 25`,
@@ -1526,7 +1535,7 @@ export function registrationRoutes(pool: Pool): AnyRoute[] {
                     checked_in_at: Date | null;
                   }>(
                     `SELECT status, checked_in_at FROM eventhub.registration
-                      WHERE organization_id = $1 AND event_id = $2 AND id = $3 FOR UPDATE`,
+                      WHERE organization_id = $1 AND event_id = $2 AND personal_data_erased_at IS NULL AND id = $3 FOR UPDATE`,
                     [access.organizationId, params.eventId, params.registrationId],
                   );
                   const reg = current.rows[0];
