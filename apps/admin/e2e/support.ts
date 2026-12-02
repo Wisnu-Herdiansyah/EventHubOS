@@ -339,7 +339,7 @@ export async function signOut(page: Page): Promise<void> {
  * from now. Tests use later steps because each step is accepted only once.
  */
 export function totpFromKey(key: string, offset = 0): string {
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'; // pragma: allowlist secret (the Base32 alphabet)
   let bits = 0;
   let value = 0;
   const bytes: number[] = [];
@@ -381,4 +381,27 @@ export async function signInWithCode(page: Page, email: string, key: string): Pr
   await page.getByLabel('Verification code').fill(totpFromKey(key, 1));
   await page.getByRole('button', { name: 'Verify' }).click();
   await page.waitForURL((url) => !url.pathname.startsWith('/login'));
+}
+
+/**
+ * Publishes a Terms of Service or Privacy Policy version, as `pnpm legal:publish` does (test
+ * database only). Published documents apply platform-wide, so only `*.platform.spec.ts` tests,
+ * which run after all others, may call this.
+ */
+export async function publishLegalDocument(
+  kind: 'terms' | 'privacy',
+  version: string,
+): Promise<void> {
+  const { default: pg } = await import('pg');
+  const client = new pg.Client({ connectionString: process.env.E2E_FIXTURE_DATABASE_URL });
+  await client.connect();
+  try {
+    await client.query(
+      `INSERT INTO eventhub.legal_document (kind, version, url, published_by)
+       VALUES ($1, $2, $3, 'e2e')`,
+      [kind, version, `https://legal.example.test/${kind}/${version}`],
+    );
+  } finally {
+    await client.end();
+  }
 }

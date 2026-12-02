@@ -14,6 +14,7 @@ import {
   type Pool,
   type PoolClient,
 } from '@eventhub/db';
+import { legalDocumentSchema, pendingLegalDocuments } from '../legal/routes.ts';
 import { runIdempotentCommand } from '../../http/idempotent-command.ts';
 import { definePublicRoute, defineRoute, type AnyRoute } from '../../http/route.ts';
 import { uuid } from '../../http/schemas.ts';
@@ -163,7 +164,13 @@ export const loginResultSchema = z
   .meta({ id: 'LoginResult' });
 
 const meSchema = z
-  .object({ userId: uuid, email: z.string(), emailVerified: z.boolean() })
+  .object({
+    userId: uuid,
+    email: z.string(),
+    emailVerified: z.boolean(),
+    /** Terms or Privacy Policy versions this Owner has not accepted yet (ADR-0075). */
+    legalPending: z.array(legalDocumentSchema),
+  })
   .meta({ id: 'CurrentUser' });
 
 export function newSessionToken(): { token: string; hash: Buffer } {
@@ -887,11 +894,19 @@ export function identityRoutes(
           }>('SELECT id, email, email_verified_at FROM eventhub.app_user WHERE id = $1', [
             principal.userId,
           ]);
-          return rows[0]!;
+          return {
+            ...rows[0]!,
+            legalPending: await pendingLegalDocuments(client, principal.userId),
+          };
         });
         return {
           status: 200,
-          body: { userId: row.id, email: row.email, emailVerified: row.email_verified_at !== null },
+          body: {
+            userId: row.id,
+            email: row.email,
+            emailVerified: row.email_verified_at !== null,
+            legalPending: row.legalPending,
+          },
         };
       },
     }),

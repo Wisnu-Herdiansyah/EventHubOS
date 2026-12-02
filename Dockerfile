@@ -64,6 +64,11 @@ RUN pnpm --filter @eventhub/site build
 FROM ${NODE_IMAGE} AS runtime
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1
 WORKDIR /app
+# Debian security fixes published after the pinned base image was built (e.g. linux-pam, zlib and
+# zstd), so the CI image scan stays clean between base image bumps.
+RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
+ && apt-get clean && rm -rf /var/lib/apt/lists/*
 # The services need only `node`. The bundled package managers (npm, Corepack, Yarn) are never
 # used at run time and carry their own vulnerable dependencies, so they are removed.
 RUN rm -rf /usr/local/lib/node_modules /opt/yarn-* \

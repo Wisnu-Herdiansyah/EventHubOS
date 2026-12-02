@@ -54,6 +54,8 @@ export function fieldName(path: string): string {
 const FRIENDLY_REASONS: Record<string, string> = {
   version_conflict:
     'Someone else changed this while you were editing, so nothing was saved. Reload the page to see the latest version, then make your change again.',
+  legal_versions_changed:
+    'EventHub published a new version of its terms while this page was open, so nothing was saved. Reload the page to read the new version.',
 };
 
 export function errorToFormState(error: unknown): FormState {

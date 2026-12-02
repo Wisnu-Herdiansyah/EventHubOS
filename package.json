@@ -22,7 +22,8 @@
     "verify": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm db:check && pnpm test",
     "test:live": "vitest run --config vitest.live.config.ts",
     "outbox:replay": "node apps/worker/src/cli/replay-dead-events.ts",
-    "platform:staff": "node apps/api/src/cli/platform-staff.ts"
+    "platform:staff": "node apps/api/src/cli/platform-staff.ts",
+    "legal:publish": "node apps/api/src/cli/legal-publish.ts"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
