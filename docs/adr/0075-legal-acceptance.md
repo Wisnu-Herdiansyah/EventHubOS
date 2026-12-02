@@ -54,6 +54,12 @@ on 2026-11-26.
   an "Updated terms" screen in place of every signed-in page, with the documents linked and an
   unticked box; `POST /v1/me/legal-acceptance` (idempotent) records it and writes an
   `identity.legal_accepted` audit entry. Accepting a version already accepted adds nothing.
+- **The API enforces it too.** While someone has a version to accept, every organization route
+  answers `403 legal_acceptance_required`, in every organization they belong to, not only where
+  they are Owner. The check sits in `withOrganization`, next to the two-step verification check.
+  What is needed to accept stays open: `/v1/me`, `/v1/me/organizations`, `/v1/legal/documents`,
+  `/v1/me/legal-acceptance`, and sign-in and account routes. So a script or an old browser tab
+  cannot carry on past the new terms. Tested, including by mutation.
 - **Admin.** The create-organization form shows the tick box, never pre-ticked, with both
   documents linked (opening in a new tab, so the form keeps its input). Hidden fields carry the
   versions shown.
