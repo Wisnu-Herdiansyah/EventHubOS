@@ -13,6 +13,7 @@ import {
   updateBillingContactAction,
   updateOrganizationProfileAction,
   updatePublicHandleAction,
+  updateRetentionAction,
   updateTwoStepRequirementAction,
 } from '@/app/actions/orgs';
 import { initialFormState, type FormState } from '@/lib/errors';
@@ -694,6 +695,38 @@ export function PublicHandleForm(props: {
       />
       <div className="form__actions">
         <SubmitButton pendingLabel="Saving…">Save public address</SubmitButton>
+      </div>
+    </form>
+  );
+}
+
+/** ADR-0074: how long attendee personal data is kept after each event ends. */
+export function RetentionForm(props: {
+  organizationId: string;
+  version: number;
+  idempotencyKey: string;
+  months: number;
+}) {
+  const [state, action] = useActionState(updateRetentionAction, initialFormState);
+  return (
+    <form action={action} className="form" noValidate>
+      <FormMessage state={state} />
+      <input type="hidden" name="organizationId" value={props.organizationId} />
+      <input type="hidden" name="expectedVersion" value={props.version} />
+      <input type="hidden" name="idempotencyKey" value={props.idempotencyKey} />
+      <Select
+        name="attendeeRetentionMonths"
+        label="Keep attendee details for"
+        state={state}
+        options={[3, 6, 12, 24].map((m) => ({
+          value: String(m),
+          label: `${m} months after the event`,
+        }))}
+        defaultValue={String(props.months)}
+        hint="Afterwards, names, email addresses, answers, staff notes and feedback comments are deleted for good. Counts, check-ins and ratings stay in your reports. A change applies to past events too."
+      />
+      <div className="form__actions">
+        <SubmitButton pendingLabel="Saving…">Save retention</SubmitButton>
       </div>
     </form>
   );

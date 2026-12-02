@@ -60,7 +60,8 @@ export async function createAnnouncement(
     `INSERT INTO eventhub.announcement_recipient
        (organization_id, announcement_id, registration_id)
      SELECT organization_id, $3, id FROM eventhub.registration
-      WHERE organization_id = $1 AND event_id = $2 AND status = ANY($4)`,
+      WHERE organization_id = $1 AND event_id = $2 AND status = ANY($4)
+        AND personal_data_erased_at IS NULL`,
     [a.organizationId, a.eventId, id, statuses],
   );
   const recipients = captured.rowCount ?? 0;

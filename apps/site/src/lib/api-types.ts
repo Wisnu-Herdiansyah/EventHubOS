@@ -1575,6 +1575,7 @@ export interface components {
             limit: number;
             uploadsAvailable: boolean;
         };
+        AttendeeRetentionMonths: 3 | 6 | 12 | 24;
         AuditEvent: {
             /** Format: uuid */
             id: string;
@@ -2108,6 +2109,7 @@ export interface components {
             version: number;
             publicHandle: string | null;
             requireMfaForAdmins: boolean;
+            attendeeRetentionMonths: components["schemas"]["AttendeeRetentionMonths"];
             mfaSetupRequired: boolean;
             /** Format: date-time */
             supportAccessUntil?: string;
@@ -2379,6 +2381,7 @@ export interface components {
             waitlisted: number;
             pending: number;
             checkedIn: number;
+            erased: number;
             capacity: number | null;
             waitlist: boolean;
             approval: boolean;
@@ -2558,6 +2561,7 @@ export interface components {
             timezone?: string;
             publicHandle?: string | null;
             requireMfaForAdmins?: boolean;
+            attendeeRetentionMonths?: components["schemas"]["AttendeeRetentionMonths"];
             billingContact?: {
                 name: string;
                 email: string;
