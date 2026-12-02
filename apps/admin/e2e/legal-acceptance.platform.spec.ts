@@ -36,9 +36,13 @@ test('an organizer accepts the terms to create an organization, and again when t
   await tick.check();
   await page.getByRole('button', { name: 'Create organization' }).click();
   await expect(page.getByRole('heading', { level: 1, name: 'Elegant Terms Co' })).toBeVisible();
+  const orgPage = new URL(page.url()).pathname;
 
   // A new Terms version: the Owner is asked again before anything else.
   await publishLegalDocument('terms', `t2-${run}`);
+  // An organization page, which the API now refuses until acceptance, shows the same screen.
+  await page.goto(`${orgPage}/settings`);
+  await expect(page.getByRole('heading', { level: 1, name: 'Updated terms' })).toBeVisible();
   await page.goto('/');
   await expect(page.getByRole('heading', { level: 1, name: 'Updated terms' })).toBeVisible();
   await expect(page.getByText('a new version of its Terms of Service.')).toBeVisible();
@@ -56,5 +60,10 @@ test('an organizer accepts the terms to create an organization, and again when t
   await expect(page.getByRole('heading', { level: 1, name: 'Updated terms' })).toBeHidden();
   await expect(
     page.getByRole('main').getByRole('link', { name: 'Elegant Terms Co', exact: true }),
+  ).toBeVisible();
+  // Accepted: the organization opens again.
+  await page.goto(`${orgPage}/settings`);
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'Settings', exact: true }),
   ).toBeVisible();
 });
