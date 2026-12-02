@@ -2,15 +2,21 @@ import { cookies } from 'next/headers';
 import type { ReactNode } from 'react';
 import { logoutAction } from '../actions/auth';
 import { AppShell } from '@/components/shell/app-shell';
-import { api } from '@/lib/api';
+import { api, newIdempotencyKey } from '@/lib/api';
+import type { components } from '@/lib/api-types';
+import { LegalUpdate } from '@/components/legal-forms';
 import { navOrganization, type NavOrganization } from '@/lib/navigation';
 import { SIDEBAR_COOKIE, parseSidebar } from '@/lib/preferences';
 import { readSessionToken } from '@/lib/session';
+
+type LegalDocument = components['schemas']['LegalDocument'];
 
 async function signedInContext(): Promise<{
   email: string;
   orgs: NavOrganization[];
   platform: boolean;
+  /** Versions this Owner still has to accept, and the current pair to accept (ADR-0075). */
+  legal: { pending: LegalDocument[]; current: LegalDocument[] };
 } | null> {
   if (!(await readSessionToken())) return null;
   try {
@@ -21,7 +27,11 @@ async function signedInContext(): Promise<{
       client.GET('/v1/platform/me'),
     ]);
     if (!me.response.ok || !me.data) return null;
+    const pending = me.data.legalPending;
+    const current =
+      pending.length > 0 ? ((await client.GET('/v1/legal/documents')).data?.data ?? []) : [];
     return {
+      legal: { pending, current },
       email: me.data.email,
       orgs: orgs.response.ok && orgs.data ? orgs.data.data.map(navOrganization) : [],
       // EventHub staff see the Platform link (ADR-0045).
@@ -55,7 +65,15 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
       sidebar={sidebar}
       logout={logoutAction}
     >
-      {children}
+      {ctx.legal.pending.length > 0 && ctx.legal.current.length > 0 ? (
+        <LegalUpdate
+          documents={ctx.legal.pending}
+          current={ctx.legal.current}
+          idempotencyKey={newIdempotencyKey()}
+        />
+      ) : (
+        children
+      )}
     </AppShell>
   );
 }

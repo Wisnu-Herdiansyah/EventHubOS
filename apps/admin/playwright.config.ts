@@ -16,5 +16,18 @@ export default defineConfig({
     trace: 'off',
     screenshot: 'only-on-failure',
   },
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  projects: [
+    {
+      name: 'chromium',
+      testIgnore: '**/*.platform.spec.ts',
+      use: { ...devices['Desktop Chrome'] },
+    },
+    // Tests that change platform-wide state (EventHub's published terms, ADR-0075). `pnpm e2e`
+    // (e2e/run.ts) runs them after all others, one at a time, so they cannot affect them.
+    {
+      name: 'platform-wide',
+      testMatch: '**/*.platform.spec.ts',
+      use: { ...devices['Desktop Chrome'] },
+    },
+  ],
 });

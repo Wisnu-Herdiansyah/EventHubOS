@@ -68,6 +68,7 @@ const app = await buildApp({
   visitorAddressKey: config.visitorAddressKey,
   rateLimitPerMinute: config.rateLimitPerMinute,
   validateResponses: config.environment !== 'production',
+  requireLegalDocuments: config.environment === 'staging' || config.environment === 'production',
 });
 
 // ADR-0078: the password was accepted on length alone; never the password or its hash.

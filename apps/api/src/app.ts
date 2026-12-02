@@ -25,6 +25,7 @@ import { auditRoutes } from './modules/audit/routes.ts';
 import { eventManagementRoutes } from './modules/event/management-routes.ts';
 import { eventRoutes } from './modules/event/routes.ts';
 import { DEFAULT_INVITATION_TTL_SECONDS, membershipRoutes } from './modules/membership/routes.ts';
+import { legalRoutes } from './modules/legal/routes.ts';
 import { organizationRoutes } from './modules/organization/routes.ts';
 import { pageRoutes } from './modules/page/routes.ts';
 import { publicSiteRoutes } from './modules/public-site/routes.ts';
@@ -58,6 +59,8 @@ export interface AppDependencies {
   objectStore?: ObjectStore | null;
   /** Email provider webhook (ADR-0043); without it, the webhook route answers 404. */
   emailFeedback?: EmailFeedbackReceiver | null;
+  /** Staging and production: refuse new organizations until terms are published (ADR-0075). */
+  requireLegalDocuments?: boolean;
 }
 
 const CORRELATION_RE = /^[A-Za-z0-9._:-]{8,128}$/;
@@ -70,6 +73,7 @@ export interface RouteFactoryDeps {
   invitationTtlSeconds?: number;
   objectStore?: ObjectStore | null;
   emailFeedback?: EmailFeedbackReceiver | null;
+  requireLegalDocuments?: boolean;
 }
 
 export function allRoutes(deps: RouteFactoryDeps): AnyRoute[] {
@@ -77,7 +81,10 @@ export function allRoutes(deps: RouteFactoryDeps): AnyRoute[] {
     ...identityRoutes(deps.pool, deps.passwordHasher, deps.identity),
     ...mfaRoutes(deps.pool, deps.passwordHasher, deps.identity),
     ...passkeyRoutes(deps.pool, deps.passwordHasher, deps.identity),
-    ...organizationRoutes(deps.pool),
+    ...organizationRoutes(deps.pool, {
+      requireLegalDocuments: deps.requireLegalDocuments ?? false,
+    }),
+    ...legalRoutes(deps.pool),
     ...membershipRoutes(deps.pool, deps.invitationTtlSeconds ?? DEFAULT_INVITATION_TTL_SECONDS),
     ...eventRoutes(deps.pool),
     ...eventManagementRoutes(deps.pool),

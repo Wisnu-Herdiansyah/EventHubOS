@@ -7,3 +7,9 @@ packages:
 # N-API binaries for all deployment targets, so its node-gyp fallback build is not needed.
 ignoredBuiltDependencies:
   - argon2
+
+# GHSA-ghv9-86vm-4v8m (cross-spawn, Windows only), reached through argon2 > cross-env. Never run
+# here (argon2's install script is blocked above), but pinned to the fixed release so the audit
+# stays clean. 7.1.2 checked: same publisher, Windows escaping changes only, same dependencies.
+overrides:
+  'cross-spawn@>=7.0.0 <7.1.0': 7.1.2

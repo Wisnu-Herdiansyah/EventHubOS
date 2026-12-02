@@ -6,6 +6,7 @@ import type { components } from '@/lib/api-types';
 import { api, unwrap } from '@/lib/api';
 import { errorToFormState, type FormState } from '@/lib/errors';
 import { formText, submittedValues } from '@/lib/form-data';
+import { acceptedLegal, LEGAL_NOT_TICKED } from '@/lib/legal';
 
 const str = (form: FormData, key: string) => formText(form, key);
 
@@ -14,6 +15,9 @@ export async function createOrganizationAction(
   form: FormData,
 ): Promise<FormState> {
   let id: string;
+  // ADR-0075: when EventHub has published its terms, the creator ticks to accept them.
+  const legal = acceptedLegal(form);
+  if (legal === 'not_ticked') return { ...LEGAL_NOT_TICKED, values: submittedValues(form) };
   try {
     const client = await api();
     const org = unwrap(
@@ -23,6 +27,7 @@ export async function createOrganizationAction(
           displayName: str(form, 'displayName'),
           locale: str(form, 'locale'),
           timezone: str(form, 'timezone'),
+          ...(legal ? { acceptLegal: legal } : {}),
         },
       }),
     );

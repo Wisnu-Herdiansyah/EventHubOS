@@ -21,6 +21,12 @@ import { runIdempotentCommand } from '../../http/idempotent-command.ts';
 import { defineRoute, type AnyRoute } from '../../http/route.ts';
 import { ianaTimeZone, languageTag, uuid } from '../../http/schemas.ts';
 import { emailSchema } from '../identity/password.ts';
+import {
+  currentLegalDocuments,
+  isPublished,
+  legalAcceptanceInput,
+  recordLegalAcceptance,
+} from '../legal/routes.ts';
 import { withOrganization } from '../tenancy/access.ts';
 
 const createOrganizationBody = z
@@ -29,6 +35,11 @@ const createOrganizationBody = z
     legalName: z.string().trim().min(1).max(300).optional(),
     locale: languageTag,
     timezone: ianaTimeZone,
+    /**
+     * The Terms of Service and Privacy Policy versions the creator was shown and accepts
+     * (ADR-0075). Required once EventHub has published both.
+     */
+    acceptLegal: legalAcceptanceInput.optional(),
   })
   .strict()
   .meta({ id: 'CreateOrganizationRequest' });
@@ -188,7 +199,15 @@ const FIELD_PERMISSIONS: Record<string, Permission> = {
   billingContact: 'billing.manage',
 };
 
-export function organizationRoutes(pool: Pool): AnyRoute[] {
+export interface OrganizationRouteOptions {
+  /**
+   * Staging and production (ADR-0075): no organization is created until EventHub's terms are
+   * published, so every organization's creator has accepted them.
+   */
+  requireLegalDocuments?: boolean;
+}
+
+export function organizationRoutes(pool: Pool, options: OrganizationRouteOptions = {}): AnyRoute[] {
   return [
     defineRoute({
       method: 'POST',
@@ -216,6 +235,27 @@ export function organizationRoutes(pool: Pool): AnyRoute[] {
             client,
             { actorId: principal.userId, scope: idempotencyScope, key: idempotencyKey!, body },
             async () => {
+              const legal = await currentLegalDocuments(client);
+              if (!isPublished(legal)) {
+                if (options.requireLegalDocuments) {
+                  throw new AppError(
+                    'conflict',
+                    'Organizations cannot be created until EventHub publishes its terms.',
+                    { details: { reason: 'legal_documents_unpublished' } },
+                  );
+                }
+              } else if (!body.acceptLegal) {
+                throw new AppError('validation_failed', 'Invalid request body.', {
+                  details: {
+                    fields: [
+                      {
+                        path: 'body.acceptLegal',
+                        message: 'Accept the Terms of Service and Privacy Policy to continue.',
+                      },
+                    ],
+                  },
+                });
+              }
               const { rows } = await client.query<OrganizationRow>(
                 `INSERT INTO eventhub.organization (id, display_name, legal_name, locale, timezone, created_by)
                  VALUES ($1, $2, $3, $4, $5, $6)
@@ -234,6 +274,10 @@ export function organizationRoutes(pool: Pool): AnyRoute[] {
                  VALUES ($1, $2, 'owner', 'active', now())`,
                 [organizationId, principal.userId],
               );
+              const accepted = isPublished(legal) ? body.acceptLegal! : null;
+              if (accepted) {
+                await recordLegalAcceptance(client, principal.userId, accepted, organizationId);
+              }
               const actor = { type: 'user' as const, id: principal.userId };
               await writeAudit(client, {
                 organizationId,
@@ -242,7 +286,12 @@ export function organizationRoutes(pool: Pool): AnyRoute[] {
                 targetType: 'organization',
                 targetId: organizationId,
                 correlationId,
-                metadata: { ownerMembership: true },
+                metadata: {
+                  ownerMembership: true,
+                  ...(accepted
+                    ? { legal: { terms: accepted.termsVersion, privacy: accepted.privacyVersion } }
+                    : {}),
+                },
               });
               await enqueueEvent(
                 client,

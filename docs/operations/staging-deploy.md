@@ -55,7 +55,7 @@ About 10 minutes.
 scripts/staging/03-database.sh
 ```
 
-Two Cloud Run jobs: the first creates the three roles, the second applies the 38 migrations.
+Two Cloud Run jobs: the first creates the three roles, the second applies the 39 migrations.
 Expect the second to end with `migrations: applied [...]`. This is verification step 1: a
 permission error here is the first thing to report.
 
@@ -117,6 +117,9 @@ Redeploy both projects after setting the variables.
 
 Tell the engineer that steps 1 to 5 are done, with the two public addresses (not secrets). The
 checks in `hybrid-platform-verification.md` follow.
+
+Organizations cannot be created in staging or production until EventHub's Terms of Service and
+Privacy Policy are published (ADR-0075); see `legal-documents-runbook.md`.
 
 ## Running a step again
 

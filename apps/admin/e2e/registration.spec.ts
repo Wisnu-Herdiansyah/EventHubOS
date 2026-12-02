@@ -1452,6 +1452,9 @@ test('an organizer searches the attendee list and downloads just what was found 
 
   // Each filter's download holds only that group (the Waitlist one used to hold everyone).
   await page.getByRole('link', { name: 'Waitlist' }).click();
+  // Wait for the Waitlist view, or the download can come from the page being left.
+  await expect(page).toHaveURL(/status=waitlisted/);
+  await expect(table.locator('.table__primary')).toHaveText(['Candra Other']);
   const [waitlist] = await Promise.all([
     page.waitForEvent('download'),
     page.getByRole('button', { name: 'Download CSV' }).click(),

@@ -19,11 +19,12 @@ export const metadata: Metadata = { title: { absolute: 'Organizations · EventHu
 
 export default async function HomePage() {
   if (!(await readSessionToken())) redirect('/login');
-  let me, orgs;
+  let me, orgs, legalDocuments;
   try {
     const client = await api();
     me = unwrap(await client.GET('/v1/me'));
     orgs = unwrap(await client.GET('/v1/me/organizations')).data;
+    legalDocuments = unwrap(await client.GET('/v1/legal/documents')).data;
   } catch (error) {
     signInOn401(error, '/');
   }
@@ -33,6 +34,7 @@ export default async function HomePage() {
       idempotencyKey={newIdempotencyKey()}
       timeZones={timeZones()}
       locales={LOCALES}
+      legalDocuments={legalDocuments}
     />
   );
   const verify = (

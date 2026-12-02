@@ -20,15 +20,20 @@ import { VENUE_MODES, VISIBILITY } from '@/lib/options';
 import { Field, FormMessage, Select, SubmitButton } from './form';
 import { Dialog, DialogCancel } from './ui/dialog';
 import { Icon } from './ui/icons';
+import { LegalAcceptanceField } from './legal-forms';
+import type { components } from '@/lib/api-types';
 
 export function CreateOrganizationForm({
   idempotencyKey,
   timeZones,
   locales,
+  legalDocuments = [],
 }: {
   idempotencyKey: string;
   timeZones: string[];
   locales: string[];
+  /** EventHub's current Terms and Privacy Policy, to accept (ADR-0075); empty until published. */
+  legalDocuments?: components['schemas']['LegalDocument'][];
 }) {
   const [state, action] = useActionState(createOrganizationAction, initialFormState);
   return (
@@ -59,6 +64,7 @@ export function CreateOrganizationForm({
           <option key={l} value={l} />
         ))}
       </datalist>
+      <LegalAcceptanceField documents={legalDocuments} state={state} />
       <SubmitButton pendingLabel="Creating…">Create organization</SubmitButton>
     </form>
   );

@@ -235,21 +235,34 @@ try {
   await waitFor(`${baseUrl}/login`);
   await waitFor(`http://localhost:${sitePort}/`);
 
-  exitCode = await run(
-    'pnpm',
-    ['exec', 'playwright', 'test', ...process.argv.slice(2)],
-    {
-      E2E_BASE_URL: baseUrl,
-      E2E_API_URL: apiUrl,
-      E2E_MAIL_DIR: mailDir,
-      E2E_EMAIL_WEBHOOK_SECRET: emailWebhookSecret,
-      E2E_VISITOR_ADDRESS_KEY: visitorAddressKey,
-      E2E_SITE_URL_TEMPLATE: siteTemplate,
-      // Disposable test database, for fixtures that cannot wait in real time (e.g. idle timeout).
-      E2E_FIXTURE_DATABASE_URL: withCredentials(ROLE_NAMES.migrator, passwords.migrator, database),
-    },
-    adminDir,
-  );
+  const args = process.argv.slice(2);
+  const env = {
+    E2E_BASE_URL: baseUrl,
+    E2E_API_URL: apiUrl,
+    E2E_MAIL_DIR: mailDir,
+    E2E_EMAIL_WEBHOOK_SECRET: emailWebhookSecret,
+    E2E_VISITOR_ADDRESS_KEY: visitorAddressKey,
+    E2E_SITE_URL_TEMPLATE: siteTemplate,
+    // Disposable test database, for fixtures that cannot wait in real time (e.g. idle timeout).
+    E2E_FIXTURE_DATABASE_URL: withCredentials(ROLE_NAMES.migrator, passwords.migrator, database),
+  };
+  const playwright = (extra: string[], more: Record<string, string> = {}) =>
+    run('pnpm', ['exec', 'playwright', 'test', ...args, ...extra], { ...env, ...more }, adminDir);
+  if (args.some((a) => a.startsWith('--project'))) {
+    exitCode = await playwright([]);
+  } else {
+    // Two runs, one after the other: the platform-wide tests change state every organizer sees
+    // (EventHub's published terms, ADR-0075), so they run after all others, one at a time.
+    // (A Playwright project dependency would order them too, but stops --repeat-each repeating
+    // the tests it depends on.)
+    const main = await playwright(['--project=chromium', '--pass-with-no-tests']);
+    // It writes its own HTML report (CI) inside the main one, so neither overwrites the other.
+    const platformWide = await playwright(
+      ['--project=platform-wide', '--workers=1', '--pass-with-no-tests'],
+      { PLAYWRIGHT_HTML_OUTPUT_DIR: 'playwright-report/platform-wide' },
+    );
+    exitCode = main !== 0 ? main : platformWide;
+  }
 } catch (error) {
   process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
 } finally {

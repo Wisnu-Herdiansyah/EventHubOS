@@ -149,7 +149,12 @@ describe('login and sessions', () => {
       url: '/v1/me',
       headers: { authorization: `Bearer ${session.token}` },
     });
-    expect(me.json()).toEqual({ userId: await userIdFor(email), email, emailVerified: false });
+    expect(me.json()).toEqual({
+      userId: await userIdFor(email),
+      email,
+      emailVerified: false,
+      legalPending: [],
+    });
     // Only the SHA-256 of the token is stored.
     const { rows } = await pools.migrator.query(
       'SELECT count(*)::int AS n FROM eventhub.auth_session WHERE token_hash = $1',
