@@ -63,6 +63,10 @@ within these 24 months. Audit entries already hold no attendee details (ADR-0067
   - **Audit:** one `retention.attendee_data_erased` entry per event (actor `system`, counts and
     period only).
   - **Changing the setting** applies to past events on the next pass.
+  - **No race with a change** (migration `0041`): the sweep share-locks each organization row
+    it reads. If an Owner's change to the period is in progress, the sweep waits and checks the
+    period again once the change is committed. A change started after the sweep waits for the
+    sweep instead. Found by automated review after merge, and tested.
 - **Erased registrations stay out of everything that names people.**
   - Attendee list, CSV export, check-in list and ticket lookup, notes, cancelling, approving,
     declining and promoting all answer 404 for them.

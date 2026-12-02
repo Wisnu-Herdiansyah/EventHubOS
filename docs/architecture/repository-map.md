@@ -2,7 +2,7 @@
 
 Where each part of `TECHNICAL_ARCHITECTURE.md` lives, and how far it goes. ADRs explain the
 decisions; `open-decisions.md` lists what blocks the rest. Updated with ADR-0074 (migrations
-`0001`–`0040`).
+`0001`–`0041`).
 
 **Status words**
 
@@ -49,7 +49,7 @@ decisions; `open-decisions.md` lists what blocks the rest. Updated with ADR-0074
 | Terms and Privacy acceptance      | `apps/api/src/modules/legal`, migration `0039`, `pnpm legal:publish`                              | Done (ADR-0075): versions accepted at organization creation and again by Owners when they change; append-only records                                                                                 |
 | Team: invitations, roles, removal | `apps/api/src/modules/membership`                                                                 | Done (ADR-0010, ADR-0012)                                                                                                                                                                             |
 | Audit log viewer                  | `apps/api/src/modules/audit`, migration `0006`                                                    | Done: filtered, paginated, tenant-isolated (ADR-0013); CSV export up to 10,000 entries, itself audited (ADR-0047). Background export for larger logs waits for D1, D7                                 |
-| Data retention                    | `apps/worker/src/retention.ts`, migration `0040`                                                  | Done (ADR-0074): attendee data erased per organization's period; outbox, idempotency, invitations after 30 days; audit after 24 months                                                                |
+| Data retention                    | `apps/worker/src/retention.ts`, migrations `0040`, `0041`                                         | Done (ADR-0074): attendee data erased per organization's period; outbox, idempotency, invitations after 30 days; audit after 24 months                                                                |
 | Platform staff and support access | `apps/api/src/modules/{platform,support}`, `apps/api/src/cli/platform-staff.ts`, migration `0028` | Done (ADR-0045): operator-made staff, organization-granted read-only support access with per-request audit. Break-glass and write support later. Runbook: `docs/operations/platform-staff-runbook.md` |
 
 ## Events, pages and public sites
