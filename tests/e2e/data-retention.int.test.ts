@@ -280,6 +280,32 @@ describe('data retention', () => {
       expect((await registration(bEvent.ids[0]!)).email).toBeNull();
     });
 
+    it('a sweep running while the period is lengthened uses the new period', async () => {
+      const { owner, orgId } = await organization(3);
+      const { ids } = await endedEvent(orgId, owner.id, 4, 1);
+      // The Owner's change is in progress (organization row locked, not yet committed)...
+      const change = await pools.migrator.connect();
+      try {
+        await change.query('BEGIN');
+        await change.query(
+          'UPDATE eventhub.organization SET attendee_retention_months = 24 WHERE id = $1',
+          [orgId],
+        );
+        // ...when a sweep starts. It must wait for the change instead of using the old period.
+        let settled = false;
+        const pass = runRetentionOnce(pools.worker, { batchSize: 500 }).finally(() => {
+          settled = true;
+        });
+        await new Promise((r) => setTimeout(r, 300));
+        expect(settled).toBe(false);
+        await change.query('COMMIT');
+        await pass;
+      } finally {
+        change.release();
+      }
+      expect((await registration(ids[0]!)).email).not.toBeNull();
+    });
+
     it('counts erased registrations in the summary, and keeps them out of every list', async () => {
       const { owner, orgId } = await organization(3);
       const { eventId, ids } = await endedEvent(orgId, owner.id, 4, 2);
