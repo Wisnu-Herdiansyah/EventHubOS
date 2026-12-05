@@ -2169,7 +2169,7 @@ export interface components {
                 visibleSectionCount: number;
             }[];
         };
-        PageSection: components["schemas"]["HeroSection"] | components["schemas"]["TextSection"] | (components["schemas"]["AgendaSection"] | components["schemas"]["AgendaSectionV2"]) | (components["schemas"]["SpeakersSection"] | components["schemas"]["SpeakersSectionV2"] | components["schemas"]["SpeakersSectionV3"]) | components["schemas"]["RegisterSection"];
+        PageSection: components["schemas"]["HeroSection"] | (components["schemas"]["TextSection"] | components["schemas"]["TextSectionV2"]) | (components["schemas"]["AgendaSection"] | components["schemas"]["AgendaSectionV2"]) | (components["schemas"]["SpeakersSection"] | components["schemas"]["SpeakersSectionV2"] | components["schemas"]["SpeakersSectionV3"]) | components["schemas"]["RegisterSection"];
         Passkey: {
             /** Format: uuid */
             id: string;
@@ -2425,6 +2425,43 @@ export interface components {
             date: string;
             views: number;
         };
+        RichText: {
+            blocks: components["schemas"]["RichTextBlock"][];
+        };
+        RichTextBlock: {
+            /** @constant */
+            type: "paragraph";
+            children: (components["schemas"]["RichTextRun"] | components["schemas"]["RichTextLink"])[];
+        } | {
+            /** @constant */
+            type: "heading";
+            level: 2 | 3;
+            children: (components["schemas"]["RichTextRun"] | components["schemas"]["RichTextLink"])[];
+        } | {
+            /** @constant */
+            type: "quote";
+            children: (components["schemas"]["RichTextRun"] | components["schemas"]["RichTextLink"])[];
+        } | {
+            /** @constant */
+            type: "list";
+            ordered: boolean;
+            items: (components["schemas"]["RichTextRun"] | components["schemas"]["RichTextLink"])[][];
+        };
+        RichTextLink: {
+            /** @constant */
+            type: "link";
+            href: string;
+            children: components["schemas"]["RichTextRun"][];
+        };
+        RichTextRun: {
+            /** @constant */
+            type: "text";
+            text: string;
+            /** @constant */
+            bold?: true;
+            /** @constant */
+            italic?: true;
+        };
         SavePageDraftRequest: {
             expectedVersion: number;
             sections: components["schemas"]["PageSection"][];
@@ -2531,6 +2568,16 @@ export interface components {
             /** @constant */
             type: "text";
             body: string;
+        };
+        TextSectionV2: {
+            id: string;
+            /** @constant */
+            version: 2;
+            visible: boolean;
+            heading: string;
+            /** @constant */
+            type: "text";
+            content: components["schemas"]["RichText"];
         };
         UpdateAssetRequest: {
             name?: string;

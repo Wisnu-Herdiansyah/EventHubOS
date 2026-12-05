@@ -237,3 +237,17 @@
 .section-item[data-selected] .section-item__type {
   color: var(--color-accent-text);
 }
+
+/* Rich-text editor (ADR-0077): a block's type beside its formatting buttons. */
+.rich-editor__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3);
+}
+
+.rich-editor__tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}

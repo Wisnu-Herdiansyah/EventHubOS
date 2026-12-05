@@ -3,6 +3,8 @@
  * into these components, so a mismatch fails its typecheck. Published revisions are immutable,
  * so older section versions stay here and keep rendering (ADR-0020, ADR-0040, ADR-0042).
  */
+import type { RichText } from './rich-text.ts';
+
 interface Base {
   id: string;
   visible: boolean;
@@ -37,6 +39,8 @@ export interface SpeakerV3 extends SpeakerV2 {
 export type Section =
   | (Base & { version: 1; type: 'hero'; body: string; ctaLabel: string })
   | (Base & { version: 1; type: 'text'; body: string })
+  /** Text v2 (ADR-0077): structured rich text, never HTML. */
+  | (Base & { version: 2; type: 'text'; content: RichText })
   | (Base & { version: 1; type: 'agenda'; items: Array<{ time: string; title: string }> })
   | (Base & { version: 2; type: 'agenda'; items: AgendaItemV2[] })
   | (Base & { version: 1; type: 'speakers'; items: Array<{ name: string; role: string }> })

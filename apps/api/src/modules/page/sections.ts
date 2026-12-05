@@ -1,9 +1,10 @@
+import { RICH_TEXT_LIMITS, isSafeHref } from '@eventhub/kernel';
 import { z } from 'zod';
 
 /**
  * Microsite section schema (ADR-0020). Sections are typed and versioned; every field is plain
- * text with a length limit. Nothing is ever interpreted as HTML or script: renderers output text
- * nodes only. A new section shape gets a new `version` (and a migration of stored drafts) rather
+ * text with a length limit, or rich text as validated blocks (ADR-0077). Nothing is ever
+ * interpreted as HTML or script: renderers output text nodes and fixed markup only. A new section shape gets a new `version` (and a migration of stored drafts) rather
  * than changing an existing one.
  */
 export const SECTIONS_SCHEMA_VERSION = 1;
@@ -62,10 +63,108 @@ export const heroSection = z
   .strict()
   .meta({ id: 'HeroSection' });
 
-export const textSection = z
+/** Text v1 (ADR-0020): plain text. Kept for published revisions; drafts open upgraded to v2. */
+export const textSectionV1 = z
   .object({ ...base, type: z.literal('text'), body: paragraph(4000) })
   .strict()
   .meta({ id: 'TextSection' });
+
+/**
+ * Rich text (ADR-0077): structured blocks, never HTML. Runs are single lines of plain text with
+ * optional marks; links are https: or mailto: only. Limits bound size and nesting (lists hold
+ * inline content only, so nothing nests deeper than a link).
+ */
+const richTextRun = z
+  .object({
+    type: z.literal('text'),
+    // Not trimmed: spaces between runs ("Read " + bold "this") are part of the text.
+    text: z
+      .string()
+      .min(1)
+      .max(RICH_TEXT_LIMITS.runLength)
+      // eslint-disable-next-line no-control-regex
+      .regex(/^[^\u0000-\u001f\u007f]*$/, 'Use a single line of plain text.'),
+    bold: z.literal(true).optional(),
+    italic: z.literal(true).optional(),
+  })
+  .strict()
+  .meta({ id: 'RichTextRun' });
+
+const richTextLink = z
+  .object({
+    type: z.literal('link'),
+    href: z
+      .string()
+      .max(RICH_TEXT_LIMITS.hrefLength)
+      .refine(isSafeHref, 'Use a link starting with https:// or mailto:.'),
+    children: z.array(richTextRun).min(1).max(20),
+  })
+  .strict()
+  .meta({ id: 'RichTextLink' });
+
+const richTextInlines = z
+  .array(z.discriminatedUnion('type', [richTextRun, richTextLink]))
+  .min(1, 'Add some text.')
+  .max(RICH_TEXT_LIMITS.inlinesPerBlock);
+
+const richTextBlock = z
+  .discriminatedUnion('type', [
+    z.object({ type: z.literal('paragraph'), children: richTextInlines }).strict(),
+    z
+      .object({
+        type: z.literal('heading'),
+        level: z.union([z.literal(2), z.literal(3)]),
+        children: richTextInlines,
+      })
+      .strict(),
+    z.object({ type: z.literal('quote'), children: richTextInlines }).strict(),
+    z
+      .object({
+        type: z.literal('list'),
+        ordered: z.boolean(),
+        items: z.array(richTextInlines).min(1).max(RICH_TEXT_LIMITS.listItems),
+      })
+      .strict(),
+  ])
+  .meta({ id: 'RichTextBlock' });
+
+type RichTextInlines = z.infer<typeof richTextInlines>;
+const inlinesLength = (xs: RichTextInlines) =>
+  xs.reduce(
+    (n, x) =>
+      n + (x.type === 'text' ? x.text.length : x.children.reduce((m, c) => m + c.text.length, 0)),
+    0,
+  );
+
+export const richTextSchema = z
+  .object({ blocks: z.array(richTextBlock).max(RICH_TEXT_LIMITS.blocks) })
+  .strict()
+  .superRefine((rt, ctx) => {
+    const total = rt.blocks.reduce(
+      (n, b) =>
+        n +
+        (b.type === 'list'
+          ? b.items.reduce((m, item) => m + inlinesLength(item), 0)
+          : inlinesLength(b.children)),
+      0,
+    );
+    if (total > RICH_TEXT_LIMITS.totalText) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['blocks'],
+        message: `Keep the text under ${RICH_TEXT_LIMITS.totalText.toLocaleString('en')} characters.`,
+      });
+    }
+  })
+  .meta({ id: 'RichText' });
+
+/** Text v2 (ADR-0077): rich text as structured blocks. */
+export const textSectionV2 = z
+  .object({ ...base, version: z.literal(2), type: z.literal('text'), content: richTextSchema })
+  .strict()
+  .meta({ id: 'TextSectionV2' });
+
+export const textSection = z.discriminatedUnion('version', [textSectionV1, textSectionV2]);
 
 /** Agenda v1 (ADR-0020): a time and a title per item. Kept for published revisions. */
 export const agendaSectionV1 = z
@@ -290,10 +389,22 @@ export function starterSections(eventName: string): Section[] {
     {
       id: 'about',
       type: 'text',
-      version: 1,
+      version: 2,
       visible: true,
       heading: 'About',
-      body: 'What attendees will learn, who it is for, and what makes it worth their time.',
+      content: {
+        blocks: [
+          {
+            type: 'paragraph',
+            children: [
+              {
+                type: 'text',
+                text: 'What attendees will learn, who it is for, and what makes it worth their time.',
+              },
+            ],
+          },
+        ],
+      },
     },
     { id: 'agenda', type: 'agenda', version: 2, visible: true, heading: 'Agenda', items: [] },
     { id: 'speakers', type: 'speakers', version: 3, visible: true, heading: 'Speakers', items: [] },

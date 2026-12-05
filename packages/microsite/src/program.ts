@@ -1,3 +1,5 @@
+import { richTextFromPlain } from './rich-text.ts';
+
 /**
  * Program helpers (ADR-0040; pure, unit-tested): agenda grouping and the v1 → v2 upgrade the
  * editor applies to drafts. Times are wall-clock times in the event's time zone, so nothing here
@@ -104,6 +106,11 @@ export function upgradeSections(sections: Section[]): Section[] {
     if (s.type === 'agenda' && s.version === 1) return upgradeAgenda(s);
     if (s.type === 'speakers' && s.version === 1) return addSpeakerPhotos(upgradeSpeakers(s));
     if (s.type === 'speakers' && s.version === 2) return addSpeakerPhotos(s);
+    // ADR-0077: plain text becomes paragraphs of rich text.
+    if (s.type === 'text' && s.version === 1) {
+      const { body, ...rest } = s;
+      return { ...rest, version: 2, content: richTextFromPlain(body) };
+    }
     return s;
   });
 }

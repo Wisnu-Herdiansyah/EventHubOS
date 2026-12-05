@@ -1,5 +1,6 @@
-import type { ReactNode } from 'react';
+import { Fragment, type ReactNode } from 'react';
 import { agendaDays, dayLabel, speakerIndex, timeRange } from './program.ts';
+import { isSafeHref, type Inline, type RichText, type TextRun } from './rich-text.ts';
 import type { Section, SpeakerV2 } from './types.ts';
 
 /**
@@ -30,6 +31,89 @@ function Paragraphs({ text, className }: { text: string; className: string }) {
         </p>
       ))}
     </>
+  );
+}
+
+function Runs({ runs }: { runs: TextRun[] }) {
+  return (
+    <>
+      {runs.map((r, i) => {
+        // Text nodes only: React escapes them, nothing is ever read as markup.
+        let node: ReactNode = r.text;
+        if (r.italic) node = <em>{node}</em>;
+        if (r.bold) node = <strong>{node}</strong>;
+        return <Fragment key={i}>{node}</Fragment>;
+      })}
+    </>
+  );
+}
+
+function InlineView({ inlines }: { inlines: Inline[] }) {
+  return (
+    <>
+      {inlines.map((x, i) =>
+        x.type === 'link' ? (
+          // ADR-0077: the stored address is the one used; the API accepted only https: and
+          // mailto:, and the renderer checks again rather than trust stored data.
+          isSafeHref(x.href) ? (
+            <a key={i} href={x.href} rel="noopener noreferrer">
+              <Runs runs={x.children} />
+            </a>
+          ) : (
+            <Runs key={i} runs={x.children} />
+          )
+        ) : (
+          <Runs key={i} runs={[x]} />
+        ),
+      )}
+    </>
+  );
+}
+
+/**
+ * Rich text (ADR-0077), drawn by EventHub: each block maps to fixed markup. Headings inside a
+ * section sit below the section title (h2), so level 2 is an h3 and level 3 an h4.
+ */
+export function RichTextView({ content }: { content: RichText }) {
+  return (
+    <div className="site-rich">
+      {content.blocks.map((b, i) => {
+        switch (b.type) {
+          case 'paragraph':
+            return (
+              <p key={i}>
+                <InlineView inlines={b.children} />
+              </p>
+            );
+          case 'heading':
+            return b.level === 2 ? (
+              <h3 key={i}>
+                <InlineView inlines={b.children} />
+              </h3>
+            ) : (
+              <h4 key={i}>
+                <InlineView inlines={b.children} />
+              </h4>
+            );
+          case 'quote':
+            return (
+              <blockquote key={i}>
+                <p>
+                  <InlineView inlines={b.children} />
+                </p>
+              </blockquote>
+            );
+          case 'list': {
+            const items = b.items.map((item, j) => (
+              <li key={j}>
+                <InlineView inlines={item} />
+              </li>
+            ));
+            return b.ordered ? <ol key={i}>{items}</ol> : <ul key={i}>{items}</ul>;
+          }
+        }
+      })}
+    </div>
   );
 }
 
@@ -128,7 +212,11 @@ export function SiteSection({
       return (
         <section className="site-section" {...mark} aria-label={section.heading}>
           <h2 className="site-section__title">{section.heading}</h2>
-          <Paragraphs text={section.body} className="site-section__lede" />
+          {section.version === 2 ? (
+            <RichTextView content={section.content} />
+          ) : (
+            <Paragraphs text={section.body} className="site-section__lede" />
+          )}
         </section>
       );
     case 'agenda':

@@ -8,3 +8,4 @@ export * from './notifications.ts';
 export * from './payments.ts';
 export * from './messaging.ts';
 export * from './breached-passwords.ts';
+export * from './rich-text.ts';

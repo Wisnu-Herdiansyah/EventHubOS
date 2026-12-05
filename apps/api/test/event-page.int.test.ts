@@ -508,3 +508,182 @@ describe('program sections v2 (ADR-0040)', () => {
     expect(res.json().sections[2].items[0]).toEqual(SESSION);
   });
 });
+
+describe('rich text sections (ADR-0077)', () => {
+  const run = (text: string, marks: { bold?: true; italic?: true } = {}) => ({
+    type: 'text',
+    text,
+    ...marks,
+  });
+  const text = (content: unknown, id = 'about') => ({
+    id,
+    type: 'text',
+    version: 2,
+    visible: true,
+    heading: 'About',
+    content,
+  });
+  const RICH = {
+    blocks: [
+      { type: 'heading', level: 2, children: [run('Why come')] },
+      {
+        type: 'paragraph',
+        children: [
+          run('Read '),
+          {
+            type: 'link',
+            href: 'https://example.com/guide',
+            children: [run('the '), run('guide', { bold: true })],
+          },
+          run(' or '),
+          { type: 'link', href: 'mailto:hello@example.com', children: [run('write to us')] },
+          run('.', { italic: true }),
+        ],
+      },
+      { type: 'list', ordered: false, items: [[run('Tea')], [run('Coffee', { italic: true })]] },
+      { type: 'list', ordered: true, items: [[run('Arrive')], [run('Learn')]] },
+      { type: 'quote', children: [run('Best event of the year.')] },
+      { type: 'heading', level: 3, children: [run('Small print')] },
+      { type: 'paragraph', children: [run('<script>alert(1)</script> stays text')] },
+    ],
+  };
+
+  it('saves every block type, keeps spaces between runs, and starts new pages with it', async () => {
+    const t = await setup();
+    const starter = (await t.get()).json().draft.sections;
+    expect(starter.find((s: { type: string }) => s.type === 'text')).toMatchObject({
+      version: 2,
+      content: { blocks: [{ type: 'paragraph' }] },
+    });
+    const res = await t.save({
+      expectedVersion: 0,
+      sections: [HERO, text(RICH), { ...text(undefined, 'old'), version: 1, body: 'Plain v1' }],
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    const saved = (await t.get()).json().draft.sections;
+    expect(saved[1].content).toEqual(RICH);
+    expect(saved[1].content.blocks[1].children[0].text).toBe('Read ');
+    // v1 text stays valid (published revisions keep rendering).
+    expect(saved[2]).toMatchObject({ version: 1, body: 'Plain v1' });
+  });
+
+  it('refuses links other than https: and mailto:', async () => {
+    const t = await setup();
+    for (const href of [
+      'javascript:alert(1)',
+      'JAVASCRIPT:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+      'http://example.com',
+      '//example.com',
+      '/relative',
+      'https://exa mple.com',
+      // The URL parser would quietly encode or drop these; EventHub refuses them instead.
+      'https://example.com/a b',
+      'https://example.com/\tpath',
+      'https://example.com/\n',
+      'mailto:nobody',
+    ]) {
+      const res = await t.save({
+        expectedVersion: 0,
+        sections: [
+          text({
+            blocks: [
+              { type: 'paragraph', children: [{ type: 'link', href, children: [run('x')] }] },
+            ],
+          }),
+        ],
+      });
+      expect(res.statusCode, href).toBe(400);
+      expect(
+        res.json().error.details.fields.map((f: { path: string }) => f.path),
+        href,
+      ).toContain('body.sections.0.content.blocks.0.children.0.href');
+    }
+  });
+
+  it('refuses HTML blocks, unknown fields, bad levels, empty content and control characters', async () => {
+    const t = await setup();
+    const bad: unknown[] = [
+      { blocks: [{ type: 'html', html: '<b>x</b>' }] },
+      { blocks: [{ type: 'paragraph', children: [run('x')], style: 'color:red' }] },
+      { blocks: [{ type: 'paragraph', children: [{ ...run('x'), color: 'red' }] }] },
+      { blocks: [{ type: 'paragraph', children: [{ ...run('x'), bold: false }] }] },
+      { blocks: [{ type: 'heading', level: 1, children: [run('x')] }] },
+      { blocks: [{ type: 'heading', level: 4, children: [run('x')] }] },
+      { blocks: [{ type: 'paragraph', children: [] }] },
+      { blocks: [{ type: 'paragraph', children: [run('')] }] },
+      { blocks: [{ type: 'paragraph', children: [run('line\nbreak')] }] },
+      { blocks: [{ type: 'list', ordered: false, items: [] }] },
+      { blocks: [{ type: 'link', href: 'https://example.com', children: [run('x')] }] },
+      {
+        blocks: [
+          {
+            type: 'paragraph',
+            children: [
+              {
+                type: 'link',
+                href: 'https://example.com',
+                children: [{ type: 'link', href: 'https://example.com', children: [run('x')] }],
+              },
+            ],
+          },
+        ],
+      },
+      '<p>html</p>',
+      { blocks: [], extra: true },
+    ];
+    for (const content of bad) {
+      const res = await t.save({ expectedVersion: 0, sections: [text(content)] });
+      expect(res.statusCode, JSON.stringify(content)).toBe(400);
+    }
+  });
+
+  it('enforces the size limits', async () => {
+    const t = await setup();
+    const para = (s: string) => ({ type: 'paragraph', children: [run(s)] });
+    const tooManyBlocks = { blocks: Array.from({ length: 101 }, () => para('x')) };
+    const tooLongRun = { blocks: [para('x'.repeat(2001))] };
+    const tooMuchText = { blocks: Array.from({ length: 11 }, () => para('x'.repeat(2000))) };
+    const tooManyItems = {
+      blocks: [
+        { type: 'list', ordered: true, items: Array.from({ length: 51 }, () => [run('x')]) },
+      ],
+    };
+    for (const [name, content] of Object.entries({
+      tooManyBlocks,
+      tooLongRun,
+      tooMuchText,
+      tooManyItems,
+    })) {
+      const res = await t.save({ expectedVersion: 0, sections: [text(content)] });
+      expect(res.statusCode, name).toBe(400);
+    }
+    const atLimit = { blocks: Array.from({ length: 10 }, () => para('x'.repeat(2000))) };
+    expect((await t.save({ expectedVersion: 0, sections: [text(atLimit)] })).statusCode).toBe(200);
+  });
+
+  it('serves the blocks on the public page as stored', async () => {
+    const t = await setup();
+    expect((await t.save({ expectedVersion: 0, sections: [HERO, text(RICH)] })).statusCode).toBe(
+      200,
+    );
+    expect((await t.publish({ expectedVersion: 1 })).statusCode).toBe(200);
+    const handle = `r-${randomUUID().slice(0, 8)}`;
+    await pools.migrator.query(
+      'UPDATE eventhub.organization SET public_handle = $2 WHERE id = $1',
+      [t.orgId, handle],
+    );
+    const { rows } = await pools.migrator.query<{ slug: string }>(
+      `UPDATE eventhub.event SET lifecycle = 'published',
+              settings = '{"visibility":"public","legal":{"privacyPolicyUrl":"https://example.com/privacy"}}'
+        WHERE id = $1 RETURNING slug`,
+      [t.eventId],
+    );
+    const res = await app.inject({
+      method: 'GET',
+      url: `/v1/public/sites/${handle}/events/${rows[0]!.slug}`,
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json().sections[1].content).toEqual(RICH);
+  });
+});

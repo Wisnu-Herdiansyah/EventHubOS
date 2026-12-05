@@ -37,6 +37,7 @@ import {
 } from './builder-history';
 import { SitePreview, upgradeSections, type ImageUrl } from '@eventhub/microsite';
 import { adminImageUrl } from '@/lib/images';
+import { RichTextEditor } from './rich-text-editor';
 
 type Viewport = 'desktop' | 'tablet' | 'mobile';
 
@@ -713,13 +714,26 @@ function SectionForm({
         onChange={(v) => edit(s.id, { heading: v })}
         field={field}
       />
-      {s.type === 'hero' || s.type === 'text' || s.type === 'register' ? (
+      {s.type === 'text' && s.version === 2 ? (
+        <RichTextEditor
+          id={id('content')}
+          value={s.content}
+          onChange={(content) => edit(s.id, { content })}
+          field={field}
+        />
+      ) : null}
+      {s.type === 'text' && s.version === 1 ? (
+        <Notice role={null}>
+          This section uses an older format. It is shown as published; an editor can update it.
+        </Notice>
+      ) : null}
+      {s.type === 'hero' || s.type === 'register' ? (
         <TextInput
           id={id('body')}
           label="Text"
           multiline
           value={s.body}
-          maxLength={s.type === 'text' ? 4000 : 400}
+          maxLength={400}
           onChange={(v) => edit(s.id, { body: v })}
           field={field}
           hint="Plain text. Leave a blank line between paragraphs."
