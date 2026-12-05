@@ -730,15 +730,30 @@ test('an organizer emails an announcement to everyone registered (ADR-0037)', as
   await expect(page.getByText('Nothing sent yet.')).toBeVisible();
   await expectAccessible(page);
 
-  // Nothing is sent without a subject.
-  await page.getByLabel('Message').fill('Doors open at 08:00.\nBring your ticket.');
+  // ADR-0077: the message is rich text: a paragraph with bold, and a list.
+  const block1 = page.getByLabel('Block 1 text');
+  await block1.fill('Doors open at 08:00.');
+  await block1.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(14, 19));
+  await page.getByRole('button', { name: 'Bold (block 1)' }).click();
+  await expect(block1).toHaveValue('Doors open at **08:00**.');
+  await page.getByRole('button', { name: 'Add block' }).click();
+  await page.getByLabel('Block 2 type').selectOption('bulleted');
+  await page.getByLabel('Block 2 items, one per line').fill('Bring your ticket\nArrive early');
+  const preview = page.getByRole('region', { name: 'Message preview' });
+  await expect(preview.locator('strong')).toHaveText('08:00');
+  await expect(preview.locator('li')).toHaveText(['Bring your ticket', 'Arrive early']);
+
+  // Nothing is sent without a subject, and the message is kept.
   await page.getByRole('button', { name: 'Send…' }).click();
   await page
     .getByRole('dialog', { name: 'Send this announcement now?' })
     .getByRole('button', { name: 'Send now' })
     .click();
   await expect(page.getByText('Enter a subject.')).toBeVisible();
-  await expect(page.getByLabel('Message')).toHaveValue('Doors open at 08:00.\nBring your ticket.');
+  await expect(page.getByLabel('Block 1 text')).toHaveValue('Doors open at **08:00**.');
+  await expect(page.getByLabel('Block 2 items, one per line')).toHaveValue(
+    'Bring your ticket\nArrive early',
+  );
 
   await page.getByLabel('Subject').fill('Doors open early');
   await page.getByRole('button', { name: 'Send…' }).click();
@@ -751,11 +766,16 @@ test('an organizer emails an announcement to everyone registered (ADR-0037)', as
   const mail = await mailMessage(attendee, 'event_announcement');
   expect(mail.subject).toBe('Private Summit: Doors open early');
   expect(mail.text).toContain('Hello Annie Attendee,');
-  expect(mail.text).toContain('Doors open at 08:00.\nBring your ticket.');
+  expect(mail.text).toContain('Doors open at 08:00.\n\n- Bring your ticket\n- Arrive early');
   expect(mail.text).toContain('to people who signed up for Private Summit');
+  // The HTML version, rendered by EventHub from the blocks.
+  expect(mail.html).toContain('<p>Doors open at <strong>08:00</strong>.</p>');
+  expect(mail.html).toContain('<ul><li>Bring your ticket</li><li>Arrive early</li></ul>');
+  expect(mail.html).toContain('Hello Annie Attendee,');
 
   const sent = page.getByRole('list', { name: 'Sent announcements' });
   await expect(sent).toContainText('Doors open early');
+  await expect(sent.locator('.site-rich strong')).toHaveText('08:00');
   await expect(async () => {
     await page.reload();
     await expect(sent.getByText('Delivered to 1')).toBeVisible({ timeout: 1000 });
@@ -1374,7 +1394,9 @@ test('an organizer writes only to the people waiting for approval (ADR-0068)', a
   await expect(page.getByRole('radio', { name: 'Everyone registered (1 person)' })).toBeChecked();
   await requests.check();
   await page.getByLabel('Subject').fill('Decisions by Friday');
-  await page.getByLabel('Message').fill('Thanks for asking. We decide on every request by Friday.');
+  await page
+    .getByLabel('Block 1 text')
+    .fill('Thanks for asking. We decide on every request by Friday.');
   await expectAccessible(page);
   await page.getByRole('button', { name: 'Send…' }).click();
   await page

@@ -1,3 +1,4 @@
+import { RichTextView } from '@eventhub/microsite';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { AnnouncementForm } from '@/components/announcement-form';
@@ -139,7 +140,13 @@ export default async function AnnouncementsPage({
                             : ` · ${a.skipped} skipped (cancelled meanwhile, or email not delivered)`
                           : ''}
                       </p>
-                      <p className="announcement__body">{a.body}</p>
+                      {a.content ? (
+                        <div className="announcement__body">
+                          <RichTextView content={a.content} />
+                        </div>
+                      ) : (
+                        <p className="announcement__body">{a.body}</p>
+                      )}
                     </li>
                   );
                 })}

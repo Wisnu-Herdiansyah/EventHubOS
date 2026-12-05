@@ -1867,3 +1867,16 @@
 .legal-update {
   max-width: 40rem;
 }
+
+/* ADR-0077: the announcement's message as it will read. */
+.announcement-preview {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  border: var(--border-width) solid var(--color-divider);
+  border-radius: var(--radius-md);
+}
+
+.announcement-preview h3 {
+  margin: 0;
+}

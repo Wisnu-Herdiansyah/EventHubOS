@@ -1546,6 +1546,7 @@ export interface components {
             id: string;
             subject: string;
             body: string;
+            content: components["schemas"]["RichText"] | null;
             /** @enum {string} */
             audience: "registered" | "registered_and_waitlist" | "requests";
             /** Format: date-time */
@@ -2468,7 +2469,8 @@ export interface components {
         };
         SendAnnouncementRequest: {
             subject: string;
-            body: string;
+            body?: string;
+            content?: components["schemas"]["RichText"];
             /** @enum {string} */
             audience: "registered" | "registered_and_waitlist" | "requests";
         };

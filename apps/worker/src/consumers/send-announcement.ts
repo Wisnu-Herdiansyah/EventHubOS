@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { EmailSender } from '@eventhub/kernel';
+import { escapeHtml, richTextToHtml, type EmailSender, type RichText } from '@eventhub/kernel';
 import type { EventConsumer } from './consumer.ts';
 
 export const ANNOUNCEMENT_REQUESTED = 'announcement.requested';
@@ -43,6 +43,16 @@ export function sendAnnouncementConsumer(
         p.announcementId,
         event.organizationId,
       ]);
+      // ADR-0077: a rich-text announcement also goes out as HTML, rendered by EventHub from the
+      // stored blocks (never stored HTML). The plain-text version is always sent too.
+      const contentRow = rows.length
+        ? await client.query<{ content: RichText | null }>(
+            'SELECT eventhub.announcement_content($1, $2) AS content',
+            [p.announcementId, event.organizationId],
+          )
+        : null;
+      const content = contentRow?.rows[0]?.content ?? null;
+      const contentHtml = content ? richTextToHtml(content) : null;
       for (const r of rows) {
         if (r.out_active) {
           const site =
@@ -64,6 +74,16 @@ export function sendAnnouncementConsumer(
               `Sent by ${r.out_org_name} to people who signed up for ${r.out_event_name}.`,
               ...(site ? [`Event page: ${site}`] : []),
             ].join('\n'),
+            ...(contentHtml
+              ? {
+                  html: announcementHtml(contentHtml, {
+                    name: r.out_name,
+                    orgName: r.out_org_name,
+                    eventName: r.out_event_name,
+                    site,
+                  }),
+                }
+              : {}),
           });
         }
         await client.query('SELECT eventhub.announcement_mark($1, $2, $3, $4)', [
@@ -75,4 +95,29 @@ export function sendAnnouncementConsumer(
       }
     },
   };
+}
+
+/**
+ * The HTML email around an announcement's rendered content: greeting, content and footer. Every
+ * value from the database is escaped here; the content was rendered by richTextToHtml.
+ */
+export function announcementHtml(
+  contentHtml: string,
+  v: { name: string; orgName: string; eventName: string; site: string | null },
+): string {
+  const footer = `Sent by ${escapeHtml(v.orgName)} to people who signed up for ${escapeHtml(v.eventName)}.`;
+  return [
+    '<!doctype html>',
+    '<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head>',
+    '<body style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;line-height:1.5;color:#1a2238;max-width:40rem;margin:0 auto;padding:1rem">',
+    `<p>Hello ${escapeHtml(v.name)},</p>`,
+    contentHtml,
+    '<hr style="border:none;border-top:1px solid #d9d4c7;margin:1.5rem 0">',
+    `<p style="font-size:0.875rem;color:#5b6275">${footer}${
+      v.site
+        ? `<br>Event page: <a href="${escapeHtml(v.site)}" rel="noopener noreferrer">${escapeHtml(v.site)}</a>`
+        : ''
+    }</p>`,
+    '</body></html>',
+  ].join('\n');
 }

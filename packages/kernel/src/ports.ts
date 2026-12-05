@@ -50,7 +50,13 @@ export interface EmailMessage {
   to: string;
   template: string;
   subject: string;
+  /** Always sent: the plain-text version every client can show. */
   text: string;
+  /**
+   * An HTML version, only ever produced by EventHub's own renderers from validated content
+   * (ADR-0077), never tenant HTML. Mail clients show it instead of `text` when they can.
+   */
+  html?: string;
 }
 
 export interface EmailSender {

@@ -30,7 +30,10 @@ export function RichTextEditor(props: {
   id: string;
   value: RichText;
   onChange: (next: RichText) => void;
-  field: { onFocus: () => void; onBlur: (e: FocusEvent) => void };
+  /** The builder's undo checkpoints; forms without history leave it out. */
+  field?: { onFocus: () => void; onBlur: (e: FocusEvent) => void };
+  /** An error for the whole text from the server, shown above the blocks. */
+  error?: string | undefined;
 }) {
   const [blocks, setBlocks] = useState<EditorBlock[]>(() => startingBlocks(props.value));
   const areas = useRef<Array<HTMLTextAreaElement | null>>([]);
@@ -70,6 +73,11 @@ export function RichTextEditor(props: {
   return (
     <fieldset className="fieldset rich-editor">
       <legend className="fieldset__legend">Text</legend>
+      {props.error ? (
+        <p className="field__error" id={`${props.id}-error`}>
+          {props.error}
+        </p>
+      ) : null}
       <p className="field__hint" id={hintId}>
         Select words and use Bold, Italic or Link. Links must start with https:// or mailto:. In a
         list, put each item on its own line.

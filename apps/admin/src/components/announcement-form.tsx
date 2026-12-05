@@ -1,9 +1,11 @@
 'use client';
 
-import { useActionState } from 'react';
+import { useActionState, useState } from 'react';
+import { RichTextView, type RichText } from '@eventhub/microsite';
 import { sendAnnouncementAction } from '@/app/actions/announcements';
 import { initialFormState } from '@/lib/errors';
-import { Field, FormMessage, TextArea } from './form';
+import { Field, FormMessage } from './form';
+import { RichTextEditor } from './patterns/rich-text-editor';
 import { buttonClass } from './ui/button';
 import { Dialog, DialogCancel } from './ui/dialog';
 
@@ -24,6 +26,15 @@ export function AnnouncementForm(props: {
   pending: number;
 }) {
   const [state, action] = useActionState(sendAnnouncementAction, initialFormState);
+  // ADR-0077: the message is rich text; it travels to the server action as JSON blocks.
+  const [content, setContent] = useState<RichText>(() => {
+    try {
+      const kept = state.values?.content;
+      return kept ? (JSON.parse(kept) as RichText) : { blocks: [] };
+    } catch {
+      return { blocks: [] };
+    }
+  });
   // The first group that has anyone in it, unless the person already chose.
   const chosen =
     state.values?.audience ??
@@ -84,14 +95,23 @@ export function AnnouncementForm(props: {
         required
         hint={`Shown after the event name: “${props.eventName}: …”`}
       />
-      <TextArea
-        name="body"
-        label="Message"
-        state={state}
-        maxLength={5000}
-        required
-        hint="Plain text. Each email starts with “Hello” and the person’s name, and ends with who sent it and a link to the event page."
+      <input type="hidden" name="content" value={JSON.stringify(content)} />
+      <RichTextEditor
+        id="announcement-message"
+        value={content}
+        onChange={setContent}
+        error={state.fields?.content}
       />
+      <p className="field__hint">
+        Each email starts with “Hello” and the person’s name, and ends with who sent it and a link
+        to the event page. People whose email shows only plain text get the same words.
+      </p>
+      {content.blocks.length ? (
+        <section className="announcement-preview" aria-label="Message preview">
+          <h3 className="text-secondary text-sm">Preview</h3>
+          <RichTextView content={content} />
+        </section>
+      ) : null}
       <div className="form__actions">
         <Dialog
           trigger={{ label: 'Send…', icon: 'mail' }}

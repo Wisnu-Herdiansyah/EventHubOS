@@ -80,6 +80,8 @@ export class ResendEmailSender implements EmailSender {
           to: [message.to],
           subject: message.subject,
           text: message.text,
+          // ADR-0077: EventHub-rendered HTML, when the message has it; text is always sent too.
+          ...(message.html ? { html: message.html } : {}),
           tags: [
             { name: 'template', value: message.template.replace(TAG_VALUE_RE, '_').slice(0, 256) },
           ],
