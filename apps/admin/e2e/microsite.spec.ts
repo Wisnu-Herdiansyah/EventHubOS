@@ -66,9 +66,42 @@ test('an organizer edits, saves and publishes the event microsite', async ({ pag
   await page.screenshot({ path: test.info().outputPath('program-editor.png'), fullPage: true });
   // Markup is just text.
   await editor.getByRole('button', { name: /^About/ }).click();
-  await editor.getByLabel('Text', { exact: true }).fill('<img src=x onerror=alert(1)> stays text');
+  const block1 = editor.getByLabel('Block 1 text');
+  await block1.fill('<img src=x onerror=alert(1)> stays text');
   await expect(preview.getByText('<img src=x onerror=alert(1)> stays text')).toBeVisible();
   await expect(preview.locator('img')).toHaveCount(0);
+
+  // ADR-0077: rich text. Select a word and make it bold with the toolbar.
+  await block1.fill('Read the guide today');
+  await block1.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(9, 14));
+  await editor.getByRole('button', { name: 'Bold (block 1)' }).click();
+  await expect(block1).toHaveValue('Read the **guide** today');
+  await expect(preview.locator('.site-rich strong')).toHaveText('guide');
+  // A link: only https: and mailto: are accepted, and the preview uses the address as given.
+  await block1.fill(
+    'See [the guide](https://example.com/guide) or [write](javascript:alert(1\\)).',
+  );
+  await expect(editor.getByText(/is not a link EventHub can show/)).toBeVisible();
+  await expect(block1).toHaveAttribute('aria-invalid', 'true');
+  await expect(preview.locator('.site-rich a')).toHaveCount(1);
+  await block1.fill(
+    'See [the guide](https://example.com/guide) or [write](mailto:hi@example.com).',
+  );
+  await expect(block1).not.toHaveAttribute('aria-invalid', 'true');
+  const guide = preview.getByRole('link', { name: 'the guide' });
+  await expect(guide).toHaveAttribute('href', 'https://example.com/guide');
+  await expect(guide).toHaveAttribute('rel', 'noopener noreferrer');
+  await expect(preview.getByRole('link', { name: 'write' })).toHaveAttribute(
+    'href',
+    'mailto:hi@example.com',
+  );
+  // A second block as a list, one item per line.
+  await editor.getByRole('button', { name: 'Add block' }).click();
+  await editor.getByLabel('Block 2 type').selectOption('bulleted');
+  await editor.getByLabel('Block 2 items, one per line').fill('Tea\n*Coffee*');
+  await expect(preview.locator('.site-rich ul li')).toHaveText(['Tea', 'Coffee']);
+  await expect(preview.locator('.site-rich ul em')).toHaveText('Coffee');
+  await expectAccessible(page);
 
   await expect(editor.getByText(/^Unsaved changes/)).toBeVisible();
   await expect(editor.getByRole('button', { name: 'Publish…' })).toBeDisabled();
@@ -82,6 +115,9 @@ test('an organizer edits, saves and publishes the event microsite', async ({ pag
   await expect(preview.getByText('Opening keynote')).toBeVisible();
   await expect(preview.getByText('With Ade Wisnu')).toBeVisible();
   await expect(page.getByText('This is a starting outline.')).toHaveCount(0);
+  // The rich text came back from the server as saved.
+  await expect(preview.getByRole('link', { name: 'the guide' })).toBeVisible();
+  await expect(preview.locator('.site-rich ul li')).toHaveText(['Tea', 'Coffee']);
 
   // Publish with confirmation.
   await editor.getByRole('button', { name: 'Publish…' }).click();

@@ -150,6 +150,39 @@
   max-width: 40rem;
 }
 
+/* Rich text (ADR-0077): fixed markup from structured blocks. */
+.site-rich {
+  display: grid;
+  gap: 0.75rem;
+  max-width: 40rem;
+  color: var(--site-text-secondary);
+}
+
+.site-rich > * {
+  margin: 0;
+}
+
+.site-rich h3,
+.site-rich h4 {
+  margin-top: 0.5rem;
+  color: var(--site-text);
+}
+
+.site-rich ul,
+.site-rich ol {
+  padding-inline-start: 1.5rem;
+}
+
+.site-rich blockquote {
+  border-inline-start: 3px solid var(--site-divider);
+  padding-inline-start: 1rem;
+}
+
+.site-rich a {
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
 .site-agenda {
   list-style: none;
   margin: 0;

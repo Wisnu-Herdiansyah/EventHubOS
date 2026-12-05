@@ -114,6 +114,37 @@ describe('program helpers', () => {
     expect(upgradeSections(v2)).toEqual(v2);
   });
 
+  it('upgrades v1 text to rich text v2: one paragraph per blank-line part (ADR-0077)', () => {
+    const v1: Section[] = [
+      {
+        id: 'about',
+        type: 'text',
+        version: 1,
+        visible: false,
+        heading: 'About',
+        body: 'First *not bold*\nsame paragraph\n\nSecond',
+      },
+    ];
+    const [v2] = upgradeSections(v1);
+    expect(v2).toEqual({
+      id: 'about',
+      type: 'text',
+      version: 2,
+      visible: false,
+      heading: 'About',
+      content: {
+        blocks: [
+          {
+            type: 'paragraph',
+            children: [{ type: 'text', text: 'First *not bold* same paragraph' }],
+          },
+          { type: 'paragraph', children: [{ type: 'text', text: 'Second' }] },
+        ],
+      },
+    });
+    expect(upgradeSections([v2!])[0]).toBe(v2);
+  });
+
   it('upgrades v2 speakers to v3 without photos, keeping IDs and bios', () => {
     const v2: Section[] = [
       {

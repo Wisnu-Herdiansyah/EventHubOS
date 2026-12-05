@@ -40,7 +40,8 @@ export function newSection(type: SectionType, taken: Iterable<string>): Section 
     case 'hero':
       return { ...base, type, heading: 'Event name', body: '', ctaLabel: 'Register now' };
     case 'text':
-      return { ...base, type, heading: 'About', body: '' };
+      // ADR-0077: new text sections are rich text; the editor offers an empty paragraph to type in.
+      return { ...base, version: 2, type, heading: 'About', content: { blocks: [] } };
     case 'agenda':
       return { ...base, version: 2, type, heading: 'Agenda', items: [] };
     case 'speakers':
