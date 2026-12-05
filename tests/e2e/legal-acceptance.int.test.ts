@@ -267,6 +267,60 @@ describe('legal acceptance', () => {
     ]);
   });
 
+  it('the API itself refuses organization routes until a pending version is accepted', async () => {
+    const first = await publishPair();
+    const owner = await createFixtureUser(pools.migrator);
+    expect((await createOrg(owner, first)).statusCode).toBe(201);
+    const orgId = (
+      await pools.migrator.query<{ id: string }>(
+        'SELECT id FROM eventhub.organization WHERE created_by = $1',
+        [owner.id],
+      )
+    ).rows[0]!.id;
+    const editor = await createFixtureUser(pools.migrator);
+    await addFixtureMembership(pools.migrator, orgId, editor.id, 'admin');
+    // The same Owner is an Admin elsewhere: the refusal is about the person, not one organization.
+    const otherOwner = await createFixtureUser(pools.migrator);
+    const otherOrg = await createFixtureOrganization(pools.migrator, otherOwner.id);
+    await addFixtureMembership(pools.migrator, otherOrg, owner.id, 'admin');
+    const get = (u: FixtureUser, url: string) => call({ method: 'GET', url, headers: auth(u) });
+    const orgRoutes = [
+      `/v1/organizations/${orgId}`,
+      `/v1/organizations/${orgId}/events`,
+      `/v1/organizations/${orgId}/members`,
+      `/v1/organizations/${otherOrg}`,
+    ];
+    for (const url of orgRoutes) expect((await get(owner, url)).statusCode, url).toBe(200);
+
+    await publish('terms', `${first.termsVersion}-2`);
+    for (const url of orgRoutes) {
+      const res = await get(owner, url);
+      expect(res.statusCode, url).toBe(403);
+      expect(res.json().error.details.reason).toBe('legal_acceptance_required');
+    }
+    const write = await call({
+      method: 'PATCH',
+      url: `/v1/organizations/${orgId}`,
+      headers: { ...auth(owner), ...idem() },
+      payload: { expectedVersion: 1, displayName: 'Renamed while pending' },
+    });
+    expect(write.statusCode).toBe(403);
+    expect(write.json().error.details.reason).toBe('legal_acceptance_required');
+    // What is needed to accept stays open.
+    expect((await me(owner)).statusCode).toBe(200);
+    expect((await get(owner, '/v1/legal/documents')).statusCode).toBe(200);
+    expect((await get(owner, '/v1/me/organizations')).statusCode).toBe(200);
+    // Members who are not asked (not Owners) carry on.
+    expect((await get(editor, `/v1/organizations/${orgId}`)).statusCode).toBe(200);
+    // Every Owner who has not accepted the current versions is refused, whoever they are.
+    expect((await get(otherOwner, `/v1/organizations/${otherOrg}`)).statusCode).toBe(403);
+
+    expect((await accept(owner, `${first.termsVersion}-2`, first.privacyVersion)).statusCode).toBe(
+      200,
+    );
+    for (const url of orgRoutes) expect((await get(owner, url)).statusCode, url).toBe(200);
+  });
+
   it('an Owner of an organization created before publishing is asked too', async () => {
     const owner = await createFixtureUser(pools.migrator);
     await createFixtureOrganization(pools.migrator, owner.id);

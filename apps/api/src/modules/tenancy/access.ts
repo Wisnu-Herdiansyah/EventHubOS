@@ -46,7 +46,10 @@ export interface OrganizationAccessOptions {
  *  3. deny by default unless the role explicitly grants `permission` (403 for members);
  *  4. if the organization requires two-step verification for Owners and Admins, deny those
  *     roles until they have set it up (403 mfa_required), unless the route opts out to explain;
- *  5. set app.organization_id so every subsequent statement is RLS-scoped to this tenant.
+ *  5. deny anyone who has a new version of EventHub's Terms or Privacy Policy to accept
+ *     (403 legal_acceptance_required, ADR-0075) until they accept it; routes outside an
+ *     organization (/v1/me, /v1/legal/documents, the acceptance itself) stay open for that;
+ *  6. set app.organization_id so every subsequent statement is RLS-scoped to this tenant.
  *
  * A caller who is not a member but is platform staff, with two-step verification, while the
  * organization has granted support access, gets the read-only 'support' role (ADR-0045). Each
@@ -103,6 +106,19 @@ export async function withOrganization<T>(
         'forbidden',
         'This organization requires two-step verification for Owners and Admins. Turn it on in your account to continue.',
         { details: { reason: 'mfa_required' } },
+      );
+    }
+    // ADR-0075: the API enforces the acceptance too, not only the admin screen. Pending applies
+    // to active Owners (see eventhub.legal_pending); it is empty until documents are published.
+    const legal = await client.query<{ pending: boolean }>(
+      'SELECT EXISTS (SELECT 1 FROM eventhub.legal_pending($1)) AS pending',
+      [principal.userId],
+    );
+    if (legal.rows[0]!.pending) {
+      throw new AppError(
+        'forbidden',
+        'EventHub has published new Terms of Service or a new Privacy Policy. Accept them to continue.',
+        { details: { reason: 'legal_acceptance_required' } },
       );
     }
     await setTenantContext(client, organizationLocator);
