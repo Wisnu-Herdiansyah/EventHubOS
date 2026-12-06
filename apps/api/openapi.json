@@ -7744,7 +7744,7 @@
     "/v1/organizations/{organizationId}/events/{eventId}/registrations": {
       "get": {
         "operationId": "listRegistrations",
-        "summary": "Attendees of an event, newest first (up to 1,000); the waitlist and requests awaiting approval in joining order. q finds part of a name, email or staff note, ignoring case (ADR-0069). Personal data: registration.manage.",
+        "summary": "Attendees of an event, one page at a time (ADR-0080): newest first; the waitlist and requests awaiting approval in joining order. Pass nextCursor back as cursor, with the same status and q, for the next page; it is null on the last. q finds part of a name, email or staff note, ignoring case (ADR-0069). Personal data: registration.manage.",
         "tags": [
           "registrations"
         ],
@@ -7799,6 +7799,26 @@
               "minLength": 1,
               "maxLength": 100,
               "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,200}$"
             }
           },
           {
@@ -17299,10 +17319,17 @@
             "items": {
               "$ref": "#/components/schemas/Registration"
             }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
-          "data"
+          "data",
+          "nextCursor"
         ],
         "additionalProperties": false
       },

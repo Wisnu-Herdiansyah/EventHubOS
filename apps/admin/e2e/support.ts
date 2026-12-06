@@ -292,6 +292,31 @@ export async function mailLinks(to: string, template: string, count: number): Pr
   }
 }
 
+/**
+ * Adds `count` registered attendees named "Guest 001", "Guest 002", …, one second apart, the
+ * highest number newest (test database only): enough to page through (ADR-0080).
+ */
+export async function seedRegistrations(eventId: string, count: number): Promise<void> {
+  const { default: pg } = await import('pg');
+  const client = new pg.Client({ connectionString: process.env.E2E_FIXTURE_DATABASE_URL });
+  await client.connect();
+  try {
+    await client.query(
+      `INSERT INTO eventhub.registration
+              (organization_id, event_id, email, name, privacy_policy_url, created_at)
+       SELECT e.organization_id, e.id,
+              format('guest-%s-%s@example.test', lpad(n::text, 3, '0'), left(e.id::text, 8)),
+              format('Guest %s', lpad(n::text, 3, '0')),
+              'https://example.com/privacy', now() - make_interval(secs => $2 - n)
+         FROM eventhub.event e, generate_series(1, $2) AS n
+        WHERE e.id = $1`,
+      [eventId, count],
+    );
+  } finally {
+    await client.end();
+  }
+}
+
 /** Moves an event into the past, so it ended `minutes` ago (test database only). */
 export async function endEventMinutesAgo(eventId: string, minutes: number): Promise<void> {
   const { default: pg } = await import('pg');

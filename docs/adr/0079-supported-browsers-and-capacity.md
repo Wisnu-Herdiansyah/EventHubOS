@@ -94,5 +94,4 @@ budget. The capacity forecast (`docs/operations/capacity-forecast.md`) turns thi
 - Still open:
   - A load test against staging, which needs the staging visitor-address key and a seeded
     event there. It is an operator step (the capacity forecast says how).
-  - The attendee list endpoint returns every registration at once. It is fast at the measured
-    sizes, but needs paging before events with many thousands of attendees (see the forecast).
+  - ~~The attendee list endpoint returns every registration at once.~~ Paged by ADR-0080.

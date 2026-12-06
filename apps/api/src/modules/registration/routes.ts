@@ -12,7 +12,7 @@ import {
 import { runIdempotentCommand } from '../../http/idempotent-command.ts';
 import { definePublicRoute, defineRoute, type AnyRoute } from '../../http/route.ts';
 import { uuid } from '../../http/schemas.ts';
-import { slugSchema } from '../event/routes.ts';
+import { decodeCursor, encodeCursor, slugSchema } from '../event/routes.ts';
 import { emailSchema } from '../identity/password.ts';
 import { withOrganization, type OrganizationAccess } from '../tenancy/access.ts';
 import { answersInput, checkAnswers, questionSchema, storedQuestions } from './questions.ts';
@@ -162,6 +162,10 @@ const searchText = z
   .regex(/^[^\u0000-\u001f\u007f]*$/, 'Use one line of plain text.');
 /** The LIKE pattern for a search: its own % and _ match themselves, not anything. */
 const containsPattern = (q: string | undefined) => (q ? `%${likeEscape(q)}%` : null);
+/** One page of the attendee list (ADR-0080): opaque, URL-safe, from `nextCursor`. */
+const CURSOR_RE = /^[A-Za-z0-9_-]{1,200}$/;
+const LIST_PAGE_DEFAULT = 100;
+const LIST_PAGE_MAX = 200;
 const SEARCH_CONDITION =
   '($4::text IS NULL OR name ILIKE $4 OR email ILIKE $4 OR staff_note ILIKE $4)';
 
@@ -875,16 +879,25 @@ export function registrationRoutes(pool: Pool): AnyRoute[] {
       path: '/v1/organizations/:organizationId/events/:eventId/registrations',
       operationId: 'listRegistrations',
       summary:
-        'Attendees of an event, newest first (up to 1,000); the waitlist and requests awaiting approval in joining order. q finds part of a name, email or staff note, ignoring case (ADR-0069). Personal data: registration.manage.',
+        'Attendees of an event, one page at a time (ADR-0080): newest first; the waitlist and requests awaiting approval in joining order. Pass nextCursor back as cursor, with the same status and q, for the next page; it is null on the last. q finds part of a name, email or staff note, ignoring case (ADR-0069). Personal data: registration.manage.',
       tags: ['registrations'],
       requires: 'registration.manage',
       idempotent: false,
       schemas: {
         params: eventParams,
-        query: z.object({ status: z.enum(STATUSES).optional(), q: searchText.optional() }).strict(),
+        query: z
+          .object({
+            status: z.enum(STATUSES).optional(),
+            q: searchText.optional(),
+            limit: z.coerce.number().int().min(1).max(LIST_PAGE_MAX).default(LIST_PAGE_DEFAULT),
+            cursor: z.string().regex(CURSOR_RE).optional(),
+          })
+          .strict(),
         response: {
           status: 200,
-          schema: z.object({ data: z.array(registrationSchema) }).meta({ id: 'RegistrationList' }),
+          schema: z
+            .object({ data: z.array(registrationSchema), nextCursor: z.string().nullable() })
+            .meta({ id: 'RegistrationList' }),
         },
       },
       async handler({ principal, params, query }) {
@@ -899,23 +912,39 @@ export function registrationRoutes(pool: Pool): AnyRoute[] {
               [access.organizationId, params.eventId],
             );
             if (ev.rowCount === 0) throw notFound('Event');
-            const { rows } = await client.query<RegistrationRow>(
-              `SELECT ${REGISTRATION_COLUMNS}
+            const cursor = query.cursor ? decodeCursor(query.cursor) : null;
+            // The waitlist and requests read in joining order (who is next), everything else
+            // newest first. Keyset paging on (created_at, id) in that order; each order has its
+            // index (migrations 0014, 0021, 0035). The fragments are constants, never input.
+            const joiningOrder = query.status === 'waitlisted' || query.status === 'pending';
+            const after = joiningOrder ? '>' : '<';
+            const direction = joiningOrder ? 'ASC' : 'DESC';
+            const { rows: found } = await client.query<RegistrationRow & { created_us: string }>(
+              `SELECT ${REGISTRATION_COLUMNS},
+                      (extract(epoch from created_at) * 1000000)::bigint::text AS created_us
                  FROM eventhub.registration
                 WHERE organization_id = $1 AND event_id = $2 AND personal_data_erased_at IS NULL
                   AND ($3::text IS NULL OR status = $3)
                   AND ${SEARCH_CONDITION}
-                ORDER BY CASE WHEN $3 IN ('waitlisted', 'pending') THEN created_at END,
-                         CASE WHEN $3 IN ('waitlisted', 'pending') THEN id END,
-                         created_at DESC, id DESC
-                LIMIT 1000`,
+                  AND ($5::bigint IS NULL
+                       OR (created_at, id) ${after}
+                          (timestamptz 'epoch' + $5::bigint * interval '1 microsecond', $6::uuid))
+                ORDER BY created_at ${direction}, id ${direction}
+                LIMIT $7`,
               [
                 access.organizationId,
                 params.eventId,
                 query.status ?? null,
                 containsPattern(query.q),
+                cursor?.createdUs ?? null,
+                cursor?.id ?? null,
+                query.limit + 1,
               ],
             );
+            const rows = found.slice(0, query.limit);
+            const last = rows.at(-1);
+            const nextCursor =
+              found.length > query.limit && last ? encodeCursor(last.created_us, last.id) : null;
             // Only this event's own addresses are looked up (ADR-0043).
             const undeliverable = new Set(
               rows.length === 0
@@ -934,6 +963,7 @@ export function registrationRoutes(pool: Pool): AnyRoute[] {
                   ...toDto(r),
                   emailUndeliverable: undeliverable.has(r.email.toLowerCase()),
                 })),
+                nextCursor,
               },
             };
           },

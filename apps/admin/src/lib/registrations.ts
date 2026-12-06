@@ -66,18 +66,41 @@ export function parseAttendeeSearch(raw: string | string[] | undefined): string 
   return q && q.length <= 100 && !CONTROL.test(q) ? q : undefined;
 }
 
-/** The Registrations page link for a filter and search, so each keeps the other. */
-export function registrationsHref(base: string, f: { status?: string; q?: string }): string {
+/** Where a page of the attendee list starts (ADR-0080): the API's opaque cursor, or nothing. */
+const CURSOR = /^[A-Za-z0-9_-]{1,200}$/;
+export function parseListCursor(raw: string | string[] | undefined): string | undefined {
+  const c = Array.isArray(raw) ? raw[0] : raw;
+  return c && CURSOR.test(c) ? c : undefined;
+}
+
+/**
+ * The Registrations page link for a filter and search, so each keeps the other, optionally at a
+ * later page. A new filter or search starts again from the first page.
+ */
+export function registrationsHref(
+  base: string,
+  f: { status?: string; q?: string; cursor?: string },
+): string {
   const p = new URLSearchParams();
   if (f.status) p.set('status', f.status);
   if (f.q) p.set('q', f.q);
+  if (f.cursor) p.set('cursor', f.cursor);
   const qs = p.toString();
   return qs ? `${base}?${qs}` : base;
 }
 
-/** How many people a search found, for the line above the list. */
-export function searchResultLabel(count: number, q: string, capped: boolean): string {
-  // The list holds at most 1,000: at the cap, there may be more.
-  const n = capped ? `${count} or more people` : count === 1 ? '1 person' : `${count} people`;
-  return `${n} ${count === 1 && !capped ? 'matches' : 'match'} “${q}”.`;
+const people = (n: number) => (n === 1 ? '1 person' : `${n} people`);
+
+/**
+ * What a search found, for the line above the list (ADR-0069, ADR-0080). The list comes a page at
+ * a time, so a page with more after it says "more than", and a later page says what it shows.
+ */
+export function searchResultLabel(
+  count: number,
+  q: string,
+  page: { more: boolean; later: boolean } = { more: false, later: false },
+): string {
+  if (page.later) return `Showing ${people(count)} more matching “${q}”.`;
+  if (page.more) return `More than ${people(count)} match “${q}”. Showing the first ${count}.`;
+  return `${people(count)} ${count === 1 ? 'matches' : 'match'} “${q}”.`;
 }
