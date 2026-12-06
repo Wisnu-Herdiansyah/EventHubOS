@@ -58,7 +58,9 @@ Going over a budget is a decision to record, not something to drift into.
   any error, any p95 over budget, any arrival it had to drop because too many requests were
   still open (counted apart, not as sent), or a rate the generator could not reach. CI runs it for 30
   seconds on every change. The generator (`tests/load/load.ts`) starts requests at a fixed rate
-  whether or not earlier ones have answered, as real visitors do, and has unit tests.
+  whether or not earlier ones have answered, as real visitors do. It aborts a request that runs
+  out of time, and counts it against the open-request limit until it has really stopped. It has
+  unit tests.
 - **CSS for older Safari.** The admin colours use `light-dark()`, which Safari supports only
   from 17.5. The build already rewrites it into variables Safari 16.4 understands. This was
   checked in the built CSS, not assumed.

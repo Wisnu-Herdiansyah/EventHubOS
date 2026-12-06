@@ -137,4 +137,60 @@ describe('load generator (ADR-0079)', () => {
       'only 3/s of 10/s were sent',
     ]);
   });
+
+  it('keeps a timed-out send counted against the limit until it really finishes', async () => {
+    let active = 0;
+    let most = 0;
+    let sent = 0;
+    const [r] = await runLoad(
+      [
+        {
+          name: 'slow to stop',
+          ratePerSecond: 20,
+          budgetP95Ms: 5000,
+          okStatuses: [200],
+          // Ignores its abort signal and answers long after the timeout.
+          send: async () => {
+            sent++;
+            active++;
+            most = Math.max(most, active);
+            await new Promise((res) => setTimeout(res, 400));
+            active--;
+            return new Response('late', { status: 200 });
+          },
+        },
+      ],
+      1,
+      { maxInFlight: 2, timeoutMs: 50 },
+    );
+    expect(most).toBe(2);
+    expect(r!.requests).toBe(sent);
+    expect(r!.errors).toBe(sent);
+    expect(r!.dropped).toBe(20 - sent);
+    expect(r!.dropped).toBeGreaterThan(0);
+  });
+
+  it('aborts a request that runs out of time', async () => {
+    const signals: AbortSignal[] = [];
+    await runLoad(
+      [
+        {
+          name: 'hung',
+          ratePerSecond: 2,
+          budgetP95Ms: 5000,
+          okStatuses: [200],
+          send: (_i, signal) => {
+            signals.push(signal);
+            return new Promise<Response>((_res, rej) => {
+              signal.addEventListener('abort', () => rej(new Error('aborted')));
+            });
+          },
+        },
+      ],
+      1,
+      { timeoutMs: 50 },
+    );
+    expect(signals).toHaveLength(2);
+    expect(signals.every((s) => s.aborted)).toBe(true);
+  });
 });

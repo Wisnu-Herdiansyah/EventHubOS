@@ -12,8 +12,11 @@ export interface Scenario {
   budgetP95Ms: number;
   /** Statuses that count as success. */
   okStatuses: number[];
-  /** Sends request number `i`. */
-  send: (i: number) => Promise<Response>;
+  /**
+   * Sends request number `i`. `signal` aborts when the request runs out of time; pass it on to
+   * `fetch` so a timed-out request really stops.
+   */
+  send: (i: number, signal: AbortSignal) => Promise<Response>;
 }
 
 export interface ScenarioResult {
@@ -108,9 +111,11 @@ export function breaches(results: ScenarioResult[]): Breach[] {
 
 /**
  * Runs every scenario at once for `durationSeconds`. Requests still open at the end are awaited
- * (and counted); at most `maxInFlight` per scenario are open at a time. An arrival that would
- * pass it is dropped rather than queued: it is counted in `dropped`, not as a sent request, so
- * the achieved rate stays honest and an overloaded server still fails the run.
+ * until they answer or time out (and counted). A request that times out is aborted, and it
+ * still counts against `maxInFlight` (per scenario) until its send has really finished.
+ * An arrival that would pass the limit is dropped rather than queued: it is counted in
+ * `dropped`, not as a sent request, so the achieved rate stays honest and an overloaded server
+ * still fails the run.
  */
 export async function runLoad(
   scenarios: Scenario[],
@@ -124,7 +129,10 @@ export async function runLoad(
 
   const perScenario = scenarios.map(async (scenario) => {
     const samples: Array<{ ms: number; status: number | 'network' }> = [];
-    const pending = new Set<Promise<void>>();
+    // Sends still running, counted against `maxInFlight` until they really settle (a send that
+    // ignores its abort signal keeps its place), and the samples still to be recorded.
+    const inFlight = new Set<Promise<unknown>>();
+    const recording: Array<Promise<void>> = [];
     let dropped = 0;
     const total = Math.floor(scenario.ratePerSecond * durationSeconds);
     for (let i = 0; i < total; i++) {
@@ -132,26 +140,36 @@ export async function runLoad(
       const wait = due - performance.now();
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
       if (performance.now() > end) break;
-      if (pending.size >= maxInFlight) {
+      if (inFlight.size >= maxInFlight) {
         dropped++;
         continue;
       }
       const t0 = performance.now();
-      const p = Promise.race([
-        scenario.send(i).then(async (res) => {
+      const abort = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timedOut = new Promise<'network'>((r) => {
+        timer = setTimeout(() => {
+          abort.abort();
+          r('network');
+        }, timeoutMs);
+      });
+      const sent = Promise.resolve()
+        .then(() => scenario.send(i, abort.signal))
+        .then(async (res) => {
           await res.arrayBuffer().catch(() => undefined);
           return res.status;
-        }),
-        new Promise<'network'>((r) => setTimeout(() => r('network'), timeoutMs)),
-      ])
-        .catch(() => 'network' as const)
-        .then((status) => {
+        })
+        .catch(() => 'network' as const);
+      inFlight.add(sent);
+      void sent.finally(() => inFlight.delete(sent));
+      recording.push(
+        Promise.race([sent, timedOut]).then((status) => {
+          clearTimeout(timer);
           samples.push({ ms: performance.now() - t0, status });
-        });
-      pending.add(p);
-      void p.finally(() => pending.delete(p));
+        }),
+      );
     }
-    await Promise.all(pending);
+    await Promise.all(recording);
     const ok = (s: number | 'network') => s !== 'network' && scenario.okStatuses.includes(s);
     return summarize(scenario, samples, ok, durationSeconds, dropped);
   });

@@ -242,16 +242,17 @@ try {
       ...TARGET.publicPage,
       ratePerSecond: TARGET.publicPage.ratePerSecond * scale,
       okStatuses: [200],
-      send: () => fetch(page, { headers: visitor(randomIp()) }),
+      send: (_i, signal) => fetch(page, { headers: visitor(randomIp()), signal }),
     },
     {
       name: 'sign-up',
       ...TARGET.signUp,
       ratePerSecond: TARGET.signUp.ratePerSecond * scale,
       okStatuses: [202],
-      send: (i) =>
+      send: (i, signal) =>
         fetch(`${page}/registrations`, {
           method: 'POST',
+          signal,
           headers: { 'content-type': 'application/json', ...visitor(randomIp()) },
           body: JSON.stringify({
             name: `Load Attendee ${i}`,
@@ -266,12 +267,13 @@ try {
       ...TARGET.organizerReads,
       ratePerSecond: TARGET.organizerReads.ratePerSecond * scale,
       okStatuses: [200],
-      send: (i) => {
+      send: (i, signal) => {
         const a = admins[i % admins.length]!;
         // The attendee list (it grows with every sign-up) and the summary: the busiest admin pages.
         const path = i % 2 === 0 ? `${evtUrl}/registrations` : `${evtUrl}/registrations/summary`;
         return fetch(`${api}${path}`, {
           headers: { authorization: `Bearer ${a.token}`, ...visitor(a.ip) },
+          signal,
         });
       },
     },
