@@ -23,7 +23,8 @@
     "test:live": "vitest run --config vitest.live.config.ts",
     "outbox:replay": "node apps/worker/src/cli/replay-dead-events.ts",
     "platform:staff": "node apps/api/src/cli/platform-staff.ts",
-    "legal:publish": "node apps/api/src/cli/legal-publish.ts"
+    "legal:publish": "node apps/api/src/cli/legal-publish.ts",
+    "load:local": "node tests/load/run-local.ts"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

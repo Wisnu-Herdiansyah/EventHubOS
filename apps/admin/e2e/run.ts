@@ -255,13 +255,28 @@ try {
     // (EventHub's published terms, ADR-0075), so they run after all others, one at a time.
     // (A Playwright project dependency would order them too, but stops --repeat-each repeating
     // the tests it depends on.)
-    const main = await playwright(['--project=chromium', '--pass-with-no-tests']);
+    const main = await playwright([
+      '--project=chromium',
+      '--project=mobile-chrome',
+      '--pass-with-no-tests',
+    ]);
+    // Firefox, WebKit and phone Safari (ADR-0079), when installed and named, e.g.
+    // E2E_BROWSERS=firefox,webkit,mobile-safari (CI).
+    const others = (process.env.E2E_BROWSERS ?? '')
+      .split(',')
+      .map((b) => b.trim())
+      .filter((b) => ['firefox', 'webkit', 'mobile-safari'].includes(b));
+    const otherBrowsers = others.length
+      ? await playwright([...others.map((b) => `--project=${b}`), '--pass-with-no-tests'], {
+          PLAYWRIGHT_HTML_OUTPUT_DIR: 'playwright-report/other-browsers',
+        })
+      : 0;
     // It writes its own HTML report (CI) inside the main one, so neither overwrites the other.
     const platformWide = await playwright(
       ['--project=platform-wide', '--workers=1', '--pass-with-no-tests'],
       { PLAYWRIGHT_HTML_OUTPUT_DIR: 'playwright-report/platform-wide' },
     );
-    exitCode = main !== 0 ? main : platformWide;
+    exitCode = [main, otherBrowsers, platformWide].find((c) => c !== 0) ?? 0;
   }
 } catch (error) {
   process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);

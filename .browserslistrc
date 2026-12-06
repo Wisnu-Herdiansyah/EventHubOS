@@ -1,0 +1,10 @@
+# Supported browsers (ADR-0079, D12): the public event sites and the admin app.
+# The last 2 major versions of Chrome, Edge, Firefox and Safari, Chrome on Android, and Safari on
+# iOS 16.4 and later (every iPhone that runs iOS 16 can update to 16.7). Next.js compiles the
+# JavaScript and CSS for exactly this list; `browsers.test.ts` keeps it from drifting.
+last 2 Chrome versions
+last 2 Edge versions
+last 2 Firefox versions
+last 2 Safari major versions
+iOS >= 16.4
+last 2 ChromeAndroid versions

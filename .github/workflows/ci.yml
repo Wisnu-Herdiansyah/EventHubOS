@@ -62,6 +62,13 @@ jobs:
       # The global setup creates a fresh database, bootstraps least-privilege roles with random
       # passwords, applies all migrations, then the suite re-runs them to prove idempotency.
       - run: pnpm test:integration
+      # The target load (ADR-0079) for 30 s against the real API and worker on a fresh database:
+      # 50 page reads/s, 500 sign-ups/min, 20 organizer reads/s. Fails on any error or a p95
+      # over budget. Local runs held 7x this load; CI keeps the margin from shrinking unseen.
+      - name: Load test at the target load
+        run: pnpm load:local
+        env:
+          LOAD_DURATION_SECONDS: '30'
 
   admin-e2e:
     name: admin web app end-to-end (Next.js build, API, worker, Playwright)
@@ -83,19 +90,19 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Install Chromium for Playwright (with system packages)
+      - name: Install Chromium, Firefox and WebKit for Playwright (with system packages)
         id: chromium
         continue-on-error: true
-        timeout-minutes: 5
-        run: pnpm --filter @eventhub/admin exec playwright install --with-deps chromium
+        timeout-minutes: 10
+        run: pnpm --filter @eventhub/admin exec playwright install --with-deps chromium firefox webkit
       # The Ubuntu package mirror is sometimes unreachable from runners. The ubuntu-24.04 image
-      # already ships the libraries Chromium needs, so install the browser alone; a library that
+      # already ships the libraries Chromium needs, so install the browsers alone; a library that
       # were really missing would make the tests fail, never pass.
-      - name: Install Chromium for Playwright (browser only, mirror unreachable)
+      - name: Install browsers for Playwright (browsers only, mirror unreachable)
         if: steps.chromium.outcome == 'failure'
         run: |
-          echo "::warning::System packages for Chromium could not be installed; using the runner image's libraries."
-          pnpm --filter @eventhub/admin exec playwright install chromium
+          echo "::warning::System packages for the browsers could not be installed; using the runner image's libraries."
+          pnpm --filter @eventhub/admin exec playwright install chromium firefox webkit
       # Builds the admin and public site apps, starts a fresh database, the API, the worker and
       # both apps (sites on *.localhost), then runs
       # the journeys, security-header, session-cookie, tenant-isolation and accessibility checks.
@@ -103,6 +110,8 @@ jobs:
         env:
           CI: 'true'
           NEXT_TELEMETRY_DISABLED: '1'
+          # The supported-browser journeys (ADR-0079) also run in these.
+          E2E_BROWSERS: firefox,webkit,mobile-safari
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
