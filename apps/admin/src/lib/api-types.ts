@@ -900,7 +900,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Attendees of an event, newest first (up to 1,000); the waitlist and requests awaiting approval in joining order. q finds part of a name, email or staff note, ignoring case (ADR-0069). Personal data: registration.manage. */
+        /** Attendees of an event, one page at a time (ADR-0080): newest first; the waitlist and requests awaiting approval in joining order. Pass nextCursor back as cursor, with the same status and q, for the next page; it is null on the last. q finds part of a name, email or staff note, ignoring case (ADR-0069). Personal data: registration.manage. */
         get: operations["listRegistrations"];
         put?: never;
         post?: never;
@@ -2366,6 +2366,7 @@ export interface components {
         };
         RegistrationList: {
             data: components["schemas"]["Registration"][];
+            nextCursor: string | null;
         };
         RegistrationQuestion: {
             id: string;
@@ -8229,6 +8230,8 @@ export interface operations {
             query?: {
                 status?: "confirmed" | "cancelled" | "waitlisted" | "pending" | "declined";
                 q?: string;
+                limit?: number;
+                cursor?: string;
             };
             header?: {
                 "X-Correlation-Id"?: string;

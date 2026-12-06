@@ -9,7 +9,7 @@ import {
   RegistrationNoteForm,
 } from '@/components/registration-forms';
 import { Badge } from '@/components/ui/badge';
-import { Button, ButtonLink } from '@/components/ui/button';
+import { Button, ButtonLink, buttonClass } from '@/components/ui/button';
 import { Card, Stat } from '@/components/ui/card';
 import { DataTable } from '@/components/ui/data-table';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -22,6 +22,7 @@ import { can } from '@/lib/permissions';
 import {
   bulkDecisionNotice,
   parseAttendeeSearch,
+  parseListCursor,
   registrationStateLabel,
   registrationsHref,
   searchResultLabel,
@@ -37,6 +38,8 @@ import { formatInZone } from '@/lib/time';
 export const metadata: Metadata = { title: 'Registrations' };
 
 const UUID = /^[0-9a-f-]{36}$/i;
+/** Attendees per page: as many as one bulk decision takes (ADR-0066, ADR-0080). */
+const PAGE_SIZE = 100;
 const NOTICES: Record<string, string> = {
   registration_cancelled: 'Registration cancelled. The attendee has been emailed.',
   waitlist_removed: 'Removed from the waitlist. They have been emailed.',
@@ -88,8 +91,11 @@ export default async function RegistrationsPage({
         : undefined;
   // ADR-0069: part of a name, email or staff note; kept across the filters and in the download.
   const q = parseAttendeeSearch(sp.q);
+  // ADR-0080: the list comes a page at a time; the cursor marks where this page starts.
+  const cursor = parseListCursor(sp.cursor);
   const path = { organizationId: orgId, eventId };
   let org, evt, summary, list;
+  let nextCursor: string | null = null;
   try {
     const client = await api();
     org = unwrap(
@@ -108,11 +114,21 @@ export default async function RegistrationsPage({
         .then(unwrap),
     ]);
     if (can(org.role, 'registration.manage')) {
-      list = unwrap(
+      const page = unwrap(
         await client.GET('/v1/organizations/{organizationId}/events/{eventId}/registrations', {
-          params: { path, query: { ...(status ? { status } : {}), ...(q ? { q } : {}) } },
+          params: {
+            path,
+            query: {
+              limit: PAGE_SIZE,
+              ...(status ? { status } : {}),
+              ...(q ? { q } : {}),
+              ...(cursor ? { cursor } : {}),
+            },
+          },
         }),
-      ).data;
+      );
+      list = page.data;
+      nextCursor = page.nextCursor;
     }
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) notFound();
@@ -293,7 +309,10 @@ export default async function RegistrationsPage({
             <>
               {q ? (
                 <p className="card__note text-secondary" role="status">
-                  {searchResultLabel(list.length, q, list.length >= 1000)}
+                  {searchResultLabel(list.length, q, {
+                    more: nextCursor !== null,
+                    later: cursor !== undefined,
+                  })}
                 </p>
               ) : null}
               {/* ADR-0066: on the Requests view, several can be approved or declined at once. */}
@@ -502,6 +521,26 @@ export default async function RegistrationsPage({
               />
             </>
           )}
+          {nextCursor || cursor ? (
+            <nav aria-label="Attendee pages" className="cluster pager">
+              {cursor ? (
+                <a
+                  className={buttonClass({ variant: 'plain' })}
+                  href={registrationsHref(base, { status, q })}
+                >
+                  First page
+                </a>
+              ) : null}
+              {nextCursor ? (
+                <a
+                  className={buttonClass({ variant: 'secondary' })}
+                  href={registrationsHref(base, { status, q, cursor: nextCursor })}
+                >
+                  Next page
+                </a>
+              ) : null}
+            </nav>
+          ) : null}
         </Card>
       )}
     </div>

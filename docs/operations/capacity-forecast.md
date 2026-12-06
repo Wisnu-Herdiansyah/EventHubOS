@@ -36,9 +36,9 @@ leave room for about 25× the target if the database keeps up; the database is t
 
 ## Risks
 
-- **The attendee list is not paged.** `GET …/registrations` returns every registration of the
-  event. At 2,500 registrations it is still fast, but an event with tens of thousands of
-  attendees would make each organizer page load slow and heavy. Add paging before such an event.
+- ~~**The attendee list is not paged.**~~ Paged since ADR-0080: 100 per page by default, at
+  most 200, keyset on the existing indexes, so an organizer page load no longer grows with the
+  event. The download still holds up to 10,000 per file (ADR-0027).
 - **Sign-ups for one event share one row lock** (the seat count, ADR-0035). That keeps seats
   exact; it also means one event's sign-ups go one at a time inside the database. At 58 sign-ups
   a second (7×) the p95 was 153 ms. Far above that, a queue in front of sign-up is the next step.

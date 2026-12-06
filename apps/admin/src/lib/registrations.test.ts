@@ -3,6 +3,7 @@ import {
   bulkDecisionNotice,
   parseAttendeeSearch,
   registrationStateLabel,
+  parseListCursor,
   registrationsHref,
   searchResultLabel,
   seatsLabel,
@@ -89,10 +90,28 @@ describe('attendee search (ADR-0069)', () => {
     expect(registrationsHref(base, { status: 'confirmed', q: 'a&b c' })).toBe(
       `${base}?status=confirmed&q=a%26b+c`,
     );
+    expect(registrationsHref(base, { status: 'pending', q: 'x', cursor: 'abc_-1' })).toBe(
+      `${base}?status=pending&q=x&cursor=abc_-1`,
+    );
+  });
+  it('takes a page cursor from the URL only when it looks like one (ADR-0080)', () => {
+    expect(parseListCursor('MTc2YWJj_-')).toBe('MTc2YWJj_-');
+    expect(parseListCursor(['abc', 'def'])).toBe('abc');
+    for (const bad of [undefined, '', 'has space', 'a.b', '../../etc', 'a'.repeat(201), 'ünï']) {
+      expect(parseListCursor(bad)).toBeUndefined();
+    }
   });
   it('counts what was found', () => {
-    expect(searchResultLabel(1, 'ade', false)).toBe('1 person matches “ade”.');
-    expect(searchResultLabel(3, 'ade', false)).toBe('3 people match “ade”.');
-    expect(searchResultLabel(1000, 'a', true)).toBe('1000 or more people match “a”.');
+    expect(searchResultLabel(1, 'ade')).toBe('1 person matches “ade”.');
+    expect(searchResultLabel(3, 'ade')).toBe('3 people match “ade”.');
+    expect(searchResultLabel(100, 'a', { more: true, later: false })).toBe(
+      'More than 100 people match “a”. Showing the first 100.',
+    );
+    expect(searchResultLabel(40, 'a', { more: false, later: true })).toBe(
+      'Showing 40 people more matching “a”.',
+    );
+    expect(searchResultLabel(1, 'a', { more: true, later: true })).toBe(
+      'Showing 1 person more matching “a”.',
+    );
   });
 });
