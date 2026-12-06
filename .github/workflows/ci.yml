@@ -45,6 +45,14 @@ jobs:
           for i in $(seq 1 30); do docker exec pg pg_isready -h 127.0.0.1 -U postgres -q && break; sleep 1; done
           docker exec pg pg_isready -h 127.0.0.1 -U postgres
           echo "TEST_DATABASE_ADMIN_URL=postgres://postgres:${PW}@localhost:5432/postgres" >> "$GITHUB_ENV"
+      - name: Start Valkey with a random per-run password (shared rate limits, ADR-0076)
+        run: |
+          VPW="$(openssl rand -hex 24)"
+          echo "::add-mask::$VPW"
+          docker run -d --name valkey -p 127.0.0.1:6379:6379 valkey/valkey:8.1 valkey-server --requirepass "$VPW" --save "" --appendonly no
+          for i in $(seq 1 30); do docker exec valkey valkey-cli -a "$VPW" --no-auth-warning ping 2>/dev/null | grep -q PONG && break; sleep 1; done
+          docker exec valkey valkey-cli -a "$VPW" --no-auth-warning ping
+          echo "TEST_VALKEY_URL=valkey://:${VPW}@127.0.0.1:6379" >> "$GITHUB_ENV"
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:

@@ -219,6 +219,8 @@ const baseSchema = z.object({
 
 /** Breached-password screening adapters (ADR-0078); only the first is allowed remotely. */
 export const BREACHED_PASSWORD_CHECKS = ['pwned_passwords', 'in_memory', 'off'] as const;
+/** Where rate-limit counters live (ADR-0076). */
+export const RATE_LIMIT_STORES = ['in_memory', 'valkey'] as const;
 
 const apiSchema = baseSchema.extend({
   HTTP_HOST: z.string().min(1).default('127.0.0.1'),
@@ -297,12 +299,29 @@ const apiSchema = baseSchema.extend({
    * `pwned_passwords` is allowed in staging and production.
    */
   BREACHED_PASSWORD_CHECK: z.enum(BREACHED_PASSWORD_CHECKS).default('pwned_passwords'),
+  /**
+   * Rate-limit counters (ADR-0076): `in_memory` counts per API instance; `valkey` shares them
+   * through Memorystore for Valkey, falling back to per-instance counting while it is unreachable.
+   */
+  RATE_LIMIT_STORE: z.enum(RATE_LIMIT_STORES).default('in_memory'),
+  /** Secret (may hold a password): valkey://host:port, or valkeys:// for TLS. Never logged. */
+  VALKEY_URL: z
+    .string()
+    .regex(/^valkeys?:\/\/[^\s]+$/, 'Use valkey://host:port or valkeys://host:port')
+    .optional(),
+  /** The store's server CA certificate (PEM), for valkeys:// with a private CA. Not a secret. */
+  VALKEY_CA_CERT: z
+    .string()
+    .refine((v) => v.includes('-----BEGIN CERTIFICATE-----'), 'Use a PEM certificate')
+    .optional(),
 });
 
 export interface ApiConfig {
   environment: DeployEnvironment;
   /** How new passwords are screened against breached passwords (ADR-0078). */
   breachedPasswordCheck: (typeof BREACHED_PASSWORD_CHECKS)[number];
+  /** Shared rate-limit counters (ADR-0076); null counts per instance. `url` is a secret. */
+  rateLimitStore: { kind: 'valkey'; url: string; caCert: string | null } | null;
   logLevel: (typeof LOG_LEVELS)[number];
   http: { host: string; port: number; trustProxy: boolean | string[] };
   visitorAddressKey: string | null;
@@ -353,9 +372,25 @@ export function loadApiConfig(env: Readonly<Record<string, string | undefined>>)
       `must be pwned_passwords in ${c.EVENTHUB_ENV}`,
     );
   }
+  if (c.RATE_LIMIT_STORE === 'valkey' && !c.VALKEY_URL) {
+    throw new ConfigError(['VALKEY_URL'], 'is required when RATE_LIMIT_STORE is valkey');
+  }
+  if (
+    c.RATE_LIMIT_STORE === 'valkey' &&
+    isRemoteEnvironment(c.EVENTHUB_ENV) &&
+    !c.VALKEY_URL!.startsWith('valkeys://')
+  ) {
+    // Counters hold hashed addresses only, but traffic leaves the instance: encrypt it, as
+    // database connections are (ADR-0061).
+    throw new ConfigError(['VALKEY_URL'], `must use valkeys:// (TLS) in ${c.EVENTHUB_ENV}`);
+  }
   return {
     environment: c.EVENTHUB_ENV,
     breachedPasswordCheck: c.BREACHED_PASSWORD_CHECK,
+    rateLimitStore:
+      c.RATE_LIMIT_STORE === 'valkey'
+        ? { kind: 'valkey', url: c.VALKEY_URL!, caCert: c.VALKEY_CA_CERT ?? null }
+        : null,
     logLevel: c.LOG_LEVEL,
     http: { host: c.HTTP_HOST, port: c.HTTP_PORT, trustProxy: c.TRUST_PROXY },
     database: { appUrl: c.DATABASE_APP_URL },

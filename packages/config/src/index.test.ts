@@ -582,3 +582,92 @@ describe('loadApiConfig: breached-password screening (ADR-0078)', () => {
     }
   });
 });
+
+describe('loadApiConfig: rate-limit store (ADR-0076)', () => {
+  const remoteUrl = `postgres://eventhub_app:${SECRET}@db.internal:5432/eventhub?sslmode=verify-full`;
+  const remote = {
+    DATABASE_APP_URL: remoteUrl,
+    TRUST_PROXY: '10.0.0.1',
+    MFA_ENCRYPTION_KEY: MFA_KEY,
+  };
+  const valkeyUrl = (scheme: string) => `${scheme}://:${'x'.repeat(40)}@10.0.0.5:6379`;
+
+  it('counts per instance unless a Valkey store is chosen', () => {
+    expect(
+      loadApiConfig({ EVENTHUB_ENV: 'local', DATABASE_APP_URL: localUrl }).rateLimitStore,
+    ).toBeNull();
+    expect(
+      loadApiConfig({
+        EVENTHUB_ENV: 'local',
+        DATABASE_APP_URL: localUrl,
+        RATE_LIMIT_STORE: 'valkey',
+        VALKEY_URL: valkeyUrl('valkey'),
+      }).rateLimitStore,
+    ).toEqual({ kind: 'valkey', url: valkeyUrl('valkey'), caCert: null });
+  });
+
+  it('needs a valid address with valkey, and TLS in staging and production', () => {
+    const missing = captureError(() =>
+      loadApiConfig({
+        EVENTHUB_ENV: 'local',
+        DATABASE_APP_URL: localUrl,
+        RATE_LIMIT_STORE: 'valkey',
+      }),
+    );
+    expect(missing.keys).toEqual(['VALKEY_URL']);
+    for (const bad of ['redis://host:6379', 'http://host', 'valkey://', 'host:6379']) {
+      const e = captureError(() =>
+        loadApiConfig({
+          EVENTHUB_ENV: 'local',
+          DATABASE_APP_URL: localUrl,
+          RATE_LIMIT_STORE: 'valkey',
+          VALKEY_URL: bad,
+        }),
+      );
+      expect(e.keys, bad).toEqual(['VALKEY_URL']);
+    }
+    const other = captureError(() =>
+      loadApiConfig({
+        EVENTHUB_ENV: 'local',
+        DATABASE_APP_URL: localUrl,
+        RATE_LIMIT_STORE: 'redis',
+      }),
+    );
+    expect(other.keys).toEqual(['RATE_LIMIT_STORE']);
+    for (const env of ['staging', 'production']) {
+      const plain = captureError(() =>
+        loadApiConfig({
+          ...remote,
+          EVENTHUB_ENV: env,
+          RATE_LIMIT_STORE: 'valkey',
+          VALKEY_URL: valkeyUrl('valkey'),
+        }),
+      );
+      expect(plain.keys, env).toEqual(['VALKEY_URL']);
+      const tls = loadApiConfig({
+        ...remote,
+        EVENTHUB_ENV: env,
+        RATE_LIMIT_STORE: 'valkey',
+        VALKEY_URL: valkeyUrl('valkeys'),
+        VALKEY_CA_CERT: '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----',
+      });
+      expect(tls.rateLimitStore).toMatchObject({
+        kind: 'valkey',
+        caCert: expect.stringContaining('BEGIN'),
+      });
+    }
+  });
+
+  it('never puts the store address in an error message', () => {
+    const e = captureError(() =>
+      loadApiConfig({
+        ...remote,
+        EVENTHUB_ENV: 'production',
+        RATE_LIMIT_STORE: 'valkey',
+        VALKEY_URL: valkeyUrl('valkey'),
+      }),
+    );
+    expect(e.message).not.toContain('x'.repeat(40));
+    expect(e.message).not.toContain('10.0.0.5');
+  });
+});
