@@ -3,7 +3,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import AxeBuilder from '@axe-core/playwright';
 import { VISITOR_ADDRESS_HEADER, signVisitorAddress } from '@eventhub/kernel/visitor-address';
-import { test as base, expect, type Page } from '@playwright/test';
+import { test as base, expect, type Browser, type Page } from '@playwright/test';
 
 export const API_URL = process.env.E2E_API_URL ?? '';
 const MAIL_DIR = process.env.E2E_MAIL_DIR ?? '';
@@ -438,4 +438,104 @@ export async function eraseAfterRetention(
   } finally {
     await client.end();
   }
+}
+
+const TEMPLATE = process.env.E2E_SITE_URL_TEMPLATE ?? '';
+
+/** A published event with a public page and a registration section, set up through the API. */
+export async function publishedEvent(label: string, registration: Record<string, unknown> = {}) {
+  const owner = await verifiedAccount(label);
+  const orgId = await createOrgViaApi(owner.token, `${label} Org`);
+  const eventId = await createEventViaApi(owner.token, orgId);
+  const evtUrl = `/v1/organizations/${orgId}/events/${eventId}`;
+  const evt = await apiCall<{ version: number; slug: string }>(
+    'PATCH',
+    evtUrl,
+    {
+      expectedVersion: 1,
+      settings: {
+        visibility: 'public',
+        sharing: { title: 'Jakarta Summit 2027', description: 'Two days.' },
+        legal: { privacyPolicyUrl: 'https://example.com/privacy' },
+        registration,
+      },
+    },
+    owner.token,
+  );
+  const scheduled = await apiCall<{ version: number }>(
+    'POST',
+    `${evtUrl}/transitions`,
+    {
+      to: 'scheduled',
+      expectedVersion: evt.version,
+      acknowledgedWarnings: ['contact.details', 'registration.window', 'legal.terms'],
+    },
+    owner.token,
+  );
+  await apiCall(
+    'POST',
+    `${evtUrl}/page/draft`,
+    {
+      expectedVersion: 0,
+      sections: [
+        {
+          id: 'hero',
+          type: 'hero',
+          version: 1,
+          visible: true,
+          heading: 'Jakarta Summit',
+          body: 'Two days.',
+          ctaLabel: 'Save my seat',
+        },
+        {
+          id: 'register',
+          type: 'register',
+          version: 1,
+          visible: true,
+          heading: 'Save your seat',
+          body: 'Free to attend.',
+          ctaLabel: 'Save my seat',
+        },
+      ],
+    },
+    owner.token,
+  );
+  await apiCall('POST', `${evtUrl}/page/publish`, { expectedVersion: 1 }, owner.token);
+  const handle = `reg-${randomBytes(4).toString('hex')}`;
+  const org = await apiCall<{ version: number }>(
+    'PATCH',
+    `/v1/organizations/${orgId}`,
+    {
+      expectedVersion: 1,
+      publicHandle: handle,
+    },
+    owner.token,
+  );
+  void org;
+  await apiCall(
+    'POST',
+    `${evtUrl}/transitions`,
+    { to: 'published', expectedVersion: scheduled.version },
+    owner.token,
+  );
+  return {
+    owner,
+    orgId,
+    eventId,
+    handle,
+    slug: evt.slug,
+    url: `${TEMPLATE.replace('{handle}', handle)}/${evt.slug}`,
+  };
+}
+
+/** A person on the public site: an ordinary browser, so their page loads count as views. */
+export const PERSON_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
+
+export async function visitor(browser: Browser) {
+  const context = await browser.newContext({
+    userAgent: PERSON_UA,
+    extraHTTPHeaders: { 'x-forwarded-for': `198.18.${randomBytes(1)[0]}.${randomBytes(1)[0]}` },
+  });
+  return { context, page: await context.newPage() };
 }

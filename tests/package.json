@@ -10,7 +10,9 @@
     "@eventhub/db": "workspace:*",
     "@eventhub/kernel": "workspace:*",
     "@eventhub/worker": "workspace:*",
+    "@types/pg": "8.23.1",
     "fastify": "5.12.8",
+    "pg": "8.23.1",
     "sharp": "0.35.5",
     "standardwebhooks": "1.1.1",
     "vitest": "5.1.0"

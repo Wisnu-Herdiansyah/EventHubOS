@@ -14,6 +14,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
+import type { Server } from 'node:https';
+import { localhostCertificate, startHttpsFront } from './https-front.ts';
 import { ROLE_NAMES, bootstrapDatabase, loadMigrations, migrate } from '@eventhub/db';
 
 const adminDir = fileURLToPath(new URL('..', import.meta.url));
@@ -107,6 +109,9 @@ const objectDir = await mkdtemp(join(tmpdir(), 'eventhub-e2e-objects-'));
 const emailWebhookSecret = `whsec_${randomBytes(24).toString('base64')}`;
 // Shared by the API, both web apps and the fixtures for this run only (ADR-0058).
 const visitorAddressKey = randomBytes(32).toString('hex');
+// WebKit's HTTPS front (e2e/https-front.ts): its throwaway certificate lives here.
+const certDir = await mkdtemp(join(tmpdir(), 'eventhub-e2e-tls-'));
+let httpsFront: Server | undefined;
 let exitCode = 1;
 let created = false;
 try {
@@ -235,9 +240,14 @@ try {
   await waitFor(`${baseUrl}/login`);
   await waitFor(`http://localhost:${sitePort}/`);
 
+  // WebKit keeps the Secure session cookie only over HTTPS, so it signs in through this front.
+  const securePort = await freePort();
+  httpsFront = await startHttpsFront(await localhostCertificate(certDir), securePort, adminPort);
+
   const args = process.argv.slice(2);
   const env = {
     E2E_BASE_URL: baseUrl,
+    E2E_SECURE_BASE_URL: `https://localhost:${securePort}`,
     E2E_API_URL: apiUrl,
     E2E_MAIL_DIR: mailDir,
     E2E_EMAIL_WEBHOOK_SECRET: emailWebhookSecret,
@@ -255,21 +265,38 @@ try {
     // (EventHub's published terms, ADR-0075), so they run after all others, one at a time.
     // (A Playwright project dependency would order them too, but stops --repeat-each repeating
     // the tests it depends on.)
-    const main = await playwright(['--project=chromium', '--pass-with-no-tests']);
+    const main = await playwright([
+      '--project=chromium',
+      '--project=mobile-chrome',
+      '--pass-with-no-tests',
+    ]);
+    // Firefox, WebKit and phone Safari (ADR-0079), when installed and named, e.g.
+    // E2E_BROWSERS=firefox,webkit,mobile-safari (CI).
+    const others = (process.env.E2E_BROWSERS ?? '')
+      .split(',')
+      .map((b) => b.trim())
+      .filter((b) => ['firefox', 'webkit', 'mobile-safari'].includes(b));
+    const otherBrowsers = others.length
+      ? await playwright([...others.map((b) => `--project=${b}`), '--pass-with-no-tests'], {
+          PLAYWRIGHT_HTML_OUTPUT_DIR: 'playwright-report/other-browsers',
+        })
+      : 0;
     // It writes its own HTML report (CI) inside the main one, so neither overwrites the other.
     const platformWide = await playwright(
       ['--project=platform-wide', '--workers=1', '--pass-with-no-tests'],
       { PLAYWRIGHT_HTML_OUTPUT_DIR: 'playwright-report/platform-wide' },
     );
-    exitCode = main !== 0 ? main : platformWide;
+    exitCode = [main, otherBrowsers, platformWide].find((c) => c !== 0) ?? 0;
   }
 } catch (error) {
   process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
 } finally {
   for (const child of children) child.kill('SIGTERM');
+  httpsFront?.close();
   await new Promise((r) => setTimeout(r, 500));
   await rm(mailDir, { recursive: true, force: true });
   await rm(objectDir, { recursive: true, force: true });
+  await rm(certDir, { recursive: true, force: true });
   if (created) {
     const teardown = new pg.Client({ connectionString: adminUrl });
     await teardown.connect();
