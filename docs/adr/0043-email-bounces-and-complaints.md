@@ -114,5 +114,7 @@ either one verifies here.
 ## Consequences
 
 - Staff can lift a bounce by hand since ADR-0045; complaints still stay.
-- Retention of the suppression list waits for D9. It holds email addresses (personal data).
+- Retention of the suppression list: decided under D9 (ADR-0074, migration `0043`). Bounces are
+  forgotten 12 months after the last one (30 days once lifted), complaints after 24 months, and
+  provider event IDs after 30 days.
 - One more public route, rate-limited (600 per minute) and off until configured.

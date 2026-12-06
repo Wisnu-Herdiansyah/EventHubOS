@@ -569,10 +569,13 @@ describe('data retention', () => {
       expect(audit.rows[0]!.organization_id).toBeNull();
       expect(Object.keys(audit.rows[0]!.metadata).sort()).toEqual([
         'auditEntries',
+        'emailFeedbackEvents',
         'idempotencyRecords',
         'invitations',
         'outboxEvents',
         'processedEvents',
+        'suppressedBounces',
+        'suppressedComplaints',
       ]);
     });
 
@@ -640,6 +643,113 @@ describe('data retention', () => {
       await expect(
         pools.worker.query('DELETE FROM eventhub.audit_event WHERE id = $1', [rows[0]!.id]),
       ).rejects.toThrow(/permission denied/);
+    });
+
+    it('forgets suppressed addresses: bounces after 12 months (30 days once lifted), complaints after 24', async () => {
+      const tag = randomUUID().slice(0, 8);
+      const addr = (name: string) => `${name}-${tag}@example.test`;
+      const suppress = (
+        name: string,
+        reason: 'bounce' | 'complaint',
+        lastEventAgo: string,
+        liftedAgo: string | null = null,
+      ) =>
+        pools.migrator.query(
+          `INSERT INTO eventhub.email_suppression (address, reason, first_event_at, last_event_at, lifted_at)
+           VALUES ($1, $2, now() - $3::interval - interval '1 month', now() - $3::interval,
+                   now() - $4::interval)`,
+          [addr(name), reason, lastEventAgo, liftedAgo],
+        );
+      await suppress('bounce-old', 'bounce', '13 months');
+      await suppress('bounce-recent', 'bounce', '11 months');
+      await suppress('lifted-old', 'bounce', '3 months', '40 days');
+      await suppress('lifted-recent', 'bounce', '3 months', '20 days');
+      await suppress('complaint-old', 'complaint', '25 months');
+      await suppress('complaint-recent', 'complaint', '23 months');
+      // A complaint is never forgotten after 12 months, as a bounce would be.
+      await suppress('complaint-13m', 'complaint', '13 months');
+
+      const feedback = (id: string, ago: string) =>
+        pools.migrator.query(
+          `INSERT INTO eventhub.email_feedback_event (provider, event_id, kind, provider_message_id,
+             recipient_count, occurred_at, received_at)
+           VALUES ('retention_test', $1, 'bounce', 'm', 1, now() - $2::interval, now() - $2::interval)`,
+          [id, ago],
+        );
+      await feedback(`old-${tag}`, '40 days');
+      await feedback(`new-${tag}`, '20 days');
+
+      const pass = await runRetentionOnce(pools.worker, { batchSize: 5000 });
+      expect(pass.purged.suppressed_bounces).toBeGreaterThanOrEqual(2);
+      expect(pass.purged.suppressed_complaints).toBeGreaterThanOrEqual(1);
+      expect(pass.purged.email_feedback_events).toBeGreaterThanOrEqual(1);
+
+      const left = await pools.migrator.query<{ address: string }>(
+        'SELECT address FROM eventhub.email_suppression WHERE address LIKE $1 ORDER BY address',
+        [`%-${tag}@example.test`],
+      );
+      expect(left.rows.map((r) => r.address)).toEqual(
+        ['bounce-recent', 'complaint-13m', 'complaint-recent', 'lifted-recent'].map(addr),
+      );
+      const events = await pools.migrator.query<{ event_id: string }>(
+        `SELECT event_id FROM eventhub.email_feedback_event
+          WHERE provider = 'retention_test' AND event_id LIKE $1`,
+        [`%-${tag}`],
+      );
+      expect(events.rows.map((r) => r.event_id)).toEqual([`new-${tag}`]);
+
+      // The audit entry has counts only: never an address.
+      const audit = await pools.migrator.query<{ metadata: Record<string, unknown> }>(
+        `SELECT metadata FROM eventhub.audit_event
+          WHERE action = 'retention.platform_records_purged' ORDER BY occurred_at DESC LIMIT 1`,
+      );
+      const metadata = audit.rows[0]!.metadata;
+      expect(metadata.suppressedBounces).toBeGreaterThanOrEqual(2);
+      expect(metadata.suppressedComplaints).toBeGreaterThanOrEqual(1);
+      expect(JSON.stringify(metadata)).not.toContain(tag);
+    });
+
+    it('a forgotten address is mailed again; a remembered one is still left out', async () => {
+      const { owner, orgId } = await organization();
+      const eventId = await createFixtureEvent(pools.migrator, orgId, owner.id);
+      const tag = randomUUID().slice(0, 8);
+      const forgotten = `forgotten-${tag}@example.test`;
+      const remembered = `remembered-${tag}@example.test`;
+      for (const [email, name] of [
+        [forgotten, 'Bounced Long Ago'],
+        [remembered, 'Complained Recently'],
+      ]) {
+        await pools.migrator.query(
+          `INSERT INTO eventhub.registration (organization_id, event_id, email, name, privacy_policy_url)
+           VALUES ($1, $2, $3, $4, 'https://example.com/privacy')`,
+          [orgId, eventId, email, name],
+        );
+      }
+      await pools.migrator.query(
+        `INSERT INTO eventhub.email_suppression (address, reason, first_event_at, last_event_at)
+         VALUES ($1, 'bounce', now() - interval '14 months', now() - interval '13 months'),
+                ($2, 'complaint', now() - interval '2 months', now() - interval '1 month')`,
+        [forgotten, remembered],
+      );
+
+      await runRetentionOnce(pools.worker, { batchSize: 5000 });
+
+      const res = await call({
+        method: 'POST',
+        url: `/v1/organizations/${orgId}/events/${eventId}/announcements`,
+        headers: { ...auth(owner), ...idem() },
+        payload: { subject: 'Doors open at 9', body: 'See you there.', audience: 'registered' },
+      });
+      expect(res.statusCode).toBe(201);
+      // Suppression is applied when the email is sent: what the worker would deliver now.
+      const pending = await pools.worker.query<{ out_email: string; out_active: boolean }>(
+        'SELECT out_email, out_active FROM eventhub.announcement_pending($1, $2) ORDER BY out_email',
+        [res.json().id, orgId],
+      );
+      expect(pending.rows.map((r) => [r.out_email, r.out_active])).toEqual([
+        [forgotten, true],
+        [remembered, false],
+      ]);
     });
   });
 });

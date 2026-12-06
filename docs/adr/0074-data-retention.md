@@ -31,12 +31,20 @@ Each organization chooses how long attendee personal data is kept after an event
 
 ### Platform records: fixed periods
 
-| Record                                | Kept                    |
-| ------------------------------------- | ----------------------- |
-| Audit log                             | 24 months, then deleted |
-| Outbox events, once processed         | 30 days                 |
-| Idempotency records                   | 30 days                 |
-| Invitations, once expired or accepted | 30 days                 |
+| Record                                | Kept                                                 |
+| ------------------------------------- | ---------------------------------------------------- |
+| Audit log                             | 24 months, then deleted                              |
+| Outbox events, once processed         | 30 days                                              |
+| Idempotency records                   | 30 days                                              |
+| Invitations, once expired or accepted | 30 days                                              |
+| Suppressed address, bounce            | 12 months after the last bounce; 30 days once lifted |
+| Suppressed address, spam complaint    | 24 months after the last complaint                   |
+| Email provider event IDs (no address) | 30 days                                              |
+
+The suppression periods were decided with the product owner on 2026-12-06 (migration `0043`).
+After them, mail to the address is tried again: a bounce that still bounces is suppressed anew,
+and a person who still does not want the mail can complain again. A spam complaint is respected
+twice as long as a bounce because it is an explicit request.
 
 The audit log has no tenant foreign key (ADR-0004), so it can outlive an organization's purge
 within these 24 months. Audit entries already hold no attendee details (ADR-0067, ADR-0069).
@@ -82,6 +90,11 @@ within these 24 months. Audit entries already hold no attendee details (ADR-0067
   - Idempotency records go 30 days after creation, once expired.
   - Accepted, revoked or lapsed invitations go 30 days after they closed.
   - Audit entries go after 24 months.
+  - Suppressed addresses (migration `0043`): a bounce 12 months after the last bounce, or 30 days
+    after a later delivery lifted it, whichever comes first; a spam complaint 24 months after the
+    last complaint. The provider's event IDs, kept only to ignore retried webhooks, go after 30
+    days. The audit entry gives counts (`suppressedBounces`, `suppressedComplaints`,
+    `emailFeedbackEvents`), never an address.
 - **The audit log stays append-only.** A new trigger allows a delete only inside the retention
   function's own transaction, and only for entries older than 24 months. No runtime role holds
   DELETE on the table. The migrator itself is refused outside the function.
@@ -91,7 +104,9 @@ within these 24 months. Audit entries already hold no attendee details (ADR-0067
   - each organization's own period, and changes applying to past events;
   - lists, exports, check-in, notes, cancel, approve, decline, promote and announcements;
   - the erased-row shape;
-  - every platform purge and what it keeps;
+  - every platform purge and what it keeps, including each suppression boundary (11 and 13
+    months, lifted 20 and 40 days ago, complaints at 13, 23 and 25 months);
+  - a forgotten address is emailed again while a remembered complaint is still skipped;
   - the audit guard;
   - runtime roles refused.
 
@@ -99,12 +114,16 @@ within these 24 months. Audit entries already hold no attendee details (ADR-0067
   waitlist place was not refused; that is fixed. The browser test (`org-settings.spec.ts`)
   covers the setting, the read-only view and the attendees-page notice.
 
+  For migration `0043`, 15 mutations of the suppression rules were tried and 13 were caught. One
+  survivor showed a redundant condition, which was removed. The other (dropping
+  `reason = 'complaint'` from the complaint delete) changes nothing: any bounce older than 24
+  months is already past the 12-month rule.
+
 ## Still open
 
 - The lawyer's confirmation of the periods, and the written retention policy page for organizers
   and attendees.
-- Email suppression entries and bounce records (ADR-0043) keep addresses so that undeliverable
-  mail is not sent again; their own period is not decided.
+- The suppression periods (above) are part of the lawyer's review too.
 - Backups keep erased data for up to 7 days (ADR-0073).
 
 ## Consequences
