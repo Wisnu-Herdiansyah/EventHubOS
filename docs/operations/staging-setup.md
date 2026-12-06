@@ -82,6 +82,27 @@ gcloud storage buckets create gs://event-hub-2b58e-images-staging \
 gcloud artifacts repositories create eventhub --repository-format=docker --location=asia-southeast1
 ```
 
+## 4a. Shared rate limits: Memorystore for Valkey (optional at first)
+
+Until this is done, the API counts rate limits on each instance (ADR-0076), which works but is
+looser when it runs as several instances. When you are ready:
+
+1. In the Google Cloud console, create a **Memorystore for Valkey** instance in the same
+   project and region as the API (`asia-southeast1`), on the network the API's Cloud Run
+   service reaches through Direct VPC egress. The smallest size is enough: it holds
+   rate-limit counters only. Confirm the size and monthly cost on the creation page.
+2. Turn on **in-transit encryption** (TLS) and, if offered, authentication. Note the instance's
+   address and port, and download its **server CA certificate**.
+3. On the API's Cloud Run service set `RATE_LIMIT_STORE=valkey`, put
+   `valkeys://<address>:<port>` (with the password, if you turned authentication on) in Secret
+   Manager as `VALKEY_URL`, and set `VALKEY_CA_CERT` to the certificate's PEM text.
+4. After deploying, the API's start-up log says `rate limits` with `rateLimitStore: "valkey"`.
+   If it later logs `rate_limit_store_unavailable`, limits are counting per instance until the
+   store is reachable again.
+
+The exact console options change over time; follow Google's current Memorystore for Valkey
+guide for steps 1 and 2.
+
 ## 5. Continue with the deployment guide
 
 The next steps are in `staging-deploy.md`: four scripts for Google Cloud, then the two Vercel
@@ -114,6 +135,9 @@ postgres://<role>:<password>@localhost/eventhub?host=/cloudsql/event-hub-2b58e:a
 | `EMAIL_SENDER`, `EMAIL_FROM`      | worker      | `resend`, and a sender on your verified domain                                       | no         |
 | `APP_BASE_URL`, `PUBLIC_SITE_URL` | worker      | The admin origin; `https://{handle}.<your site domain>`                              | no         |
 | `PASSKEY_ORIGIN`                  | API         | The admin app's https origin                                                         | no         |
+| `RATE_LIMIT_STORE`                | API         | `valkey` once step 4a is done; otherwise leave unset (per-instance counting)         | no         |
+| `VALKEY_URL`                      | API         | `valkeys://<address>:<port>` of the Memorystore instance (step 4a)                   | **Secret** |
+| `VALKEY_CA_CERT`                  | API         | The instance's server CA certificate (PEM)                                           | no         |
 
 Images need no key: the services use their own service account (ADR-0051).
 

@@ -93,7 +93,8 @@ infra/        IaC (blocked on cloud decision)
 pnpm install
 pnpm verify              # format check, lint, typecheck, migration lint, unit + integration tests
 pnpm test:unit           # no database needed
-TEST_DATABASE_ADMIN_URL=postgres://postgres:<pw>@localhost:5432/postgres pnpm test:integration
+TEST_DATABASE_ADMIN_URL=postgres://postgres:<pw>@localhost:5432/postgres \
+  TEST_VALKEY_URL=valkey://:<pw>@localhost:6379 pnpm test:integration   # a disposable Valkey or Redis
 pnpm openapi:generate    # regenerate apps/api/openapi.json after changing routes
 pnpm test:live           # opt-in live provider contracts (needs RESEND_* credentials)
 pnpm outbox:replay       # return dead-lettered events to the queue (see docs/operations)

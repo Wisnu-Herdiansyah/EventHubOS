@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import rateLimit from '@fastify/rate-limit';
+import type { RateLimitStore } from '@eventhub/kernel';
+import { fastifyRateLimitStore } from './http/rate-limit-store.ts';
 import { VISITOR_ADDRESS_HEADER, verifyVisitorAddress } from '@eventhub/kernel/visitor-address';
 import Fastify, {
   LogController,
@@ -53,6 +55,8 @@ export interface AppDependencies {
   /** Key for visitor addresses signed by the admin and site apps (ADR-0058). */
   visitorAddressKey?: string | null;
   rateLimitPerMinute?: number;
+  /** Shared rate-limit counters (ADR-0076); omitted, each instance counts on its own. */
+  rateLimitStore?: RateLimitStore;
   /** Validate responses against their contract (enable outside production). */
   validateResponses?: boolean;
   /** Image storage (ADR-0042); without it, uploads and image bytes answer 503. */
@@ -130,7 +134,8 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
       (visitorAddressKey &&
         verifyVisitorAddress(visitorAddressKey, request.headers[VISITOR_ADDRESS_HEADER])) ||
       request.ip,
-    // TODO(platform): move to a shared Redis store once the cache provider is approved (D11).
+    // ADR-0076: counters shared across instances when a store is configured.
+    ...(deps.rateLimitStore ? { store: fastifyRateLimitStore(deps.rateLimitStore) } : {}),
     errorResponseBuilder: () => new AppError('rate_limited', 'Too many requests. Retry later.'),
   });
 

@@ -17,6 +17,8 @@ import { buildApp, loggerOptions } from './app.ts';
 import { Argon2idPasswordHasher } from './adapters/argon2id-password-hasher.ts';
 import { ResendEmailFeedbackReceiver } from './adapters/resend-email-feedback.ts';
 import { PwnedPasswordsChecker } from './adapters/pwned-passwords-checker.ts';
+import { FallbackRateLimitStore } from './adapters/fallback-rate-limit-store.ts';
+import { ValkeyRateLimitStore } from './adapters/valkey-rate-limit-store.ts';
 import { DatabaseSessionAuthenticator } from './modules/identity/authenticator.ts';
 
 const config = loadApiConfig(process.env);
@@ -46,6 +48,18 @@ function selectBreachedPasswords(): BreachedPasswordChecker | null {
   return new PwnedPasswordsChecker({ onUnavailable: (reason) => logUnavailable(reason) });
 }
 
+// ADR-0076: shared counters when configured, per-instance counting while the store is down.
+let logRateLimitStore: (state: 'degraded' | 'recovered', reason?: string) => void = () => undefined;
+const valkey = config.rateLimitStore
+  ? new ValkeyRateLimitStore({
+      url: config.rateLimitStore.url,
+      caCert: config.rateLimitStore.caCert,
+    })
+  : null;
+const rateLimitStore = valkey
+  ? new FallbackRateLimitStore(valkey, (state, reason) => logRateLimitStore(state, reason))
+  : undefined;
+
 const app = await buildApp({
   objectStore: selectObjectStore(),
   emailFeedback: config.emailWebhookSecret
@@ -67,6 +81,7 @@ const app = await buildApp({
   trustProxy: config.http.trustProxy,
   visitorAddressKey: config.visitorAddressKey,
   rateLimitPerMinute: config.rateLimitPerMinute,
+  ...(rateLimitStore ? { rateLimitStore } : {}),
   validateResponses: config.environment !== 'production',
   requireLegalDocuments: config.environment === 'staging' || config.environment === 'production',
 });
@@ -78,9 +93,20 @@ logUnavailable = (reason) =>
     'breached-password check skipped',
   );
 
+// Where counters live; never the store's address (it can hold a password).
+app.log.info({ rateLimitStore: valkey ? 'valkey' : 'per_instance' }, 'rate limits');
+logRateLimitStore = (state, reason) =>
+  state === 'degraded'
+    ? app.log.error(
+        { event: 'rate_limit_store_unavailable', reason },
+        'rate-limit store unreachable; counting per instance',
+      )
+    : app.log.info({ event: 'rate_limit_store_recovered' }, 'rate-limit store reachable again');
+
 const shutdown = async (signal: string) => {
   app.log.info({ signal }, 'shutting down');
   await app.close();
+  await valkey?.close();
   await pool.end();
   process.exit(0);
 };
