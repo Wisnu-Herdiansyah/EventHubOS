@@ -23,7 +23,13 @@ describe('load generator (ADR-0079)', () => {
       (s) => s === 202,
       2,
     );
-    expect(r).toMatchObject({ requests: 4, errors: 2, achievedRate: 2, targetRate: 2 });
+    expect(r).toMatchObject({
+      requests: 4,
+      errors: 2,
+      dropped: 0,
+      achievedRate: 2,
+      targetRate: 2,
+    });
     expect(r.statuses).toEqual({ '202': 2, '429': 1, network: 1 });
   });
 
@@ -31,6 +37,7 @@ describe('load generator (ADR-0079)', () => {
     name: 's',
     requests: 100,
     errors: 0,
+    dropped: 0,
     targetRate: 10,
     achievedRate: 10,
     p50Ms: 50,
@@ -47,6 +54,9 @@ describe('load generator (ADR-0079)', () => {
 
   it('flags errors, a slow 95th percentile, a short rate and an empty run', () => {
     expect(breaches([{ ...base, errors: 1 }])[0]!.reason).toBe('1 failed requests');
+    expect(breaches([{ ...base, dropped: 2 }])[0]!.reason).toBe(
+      '2 arrivals were not sent (too many requests still open)',
+    );
     expect(breaches([{ ...base, p95Ms: 300.1 }])[0]!.reason).toBe('p95 300.1 ms over 300 ms');
     expect(breaches([{ ...base, achievedRate: 8.9 }])[0]!.reason).toBe(
       'only 8.9/s of 10/s were sent',
@@ -98,5 +108,33 @@ describe('load generator (ADR-0079)', () => {
     expect(r!.requests).toBe(5);
     expect(r!.errors).toBe(5);
     expect(r!.statuses).toEqual({ network: 5 });
+  });
+
+  it('reports arrivals past the open-request limit as dropped, not as sent', async () => {
+    let sent = 0;
+    const [r] = await runLoad(
+      [
+        {
+          name: 'stuck',
+          ratePerSecond: 10,
+          budgetP95Ms: 5000,
+          okStatuses: [200],
+          send: () => {
+            sent++;
+            return new Promise<Response>(() => undefined);
+          },
+        },
+      ],
+      1,
+      { maxInFlight: 3, timeoutMs: 1500 },
+    );
+    // Three open requests fill the limit; the other seven arrivals are never sent.
+    expect(sent).toBe(3);
+    expect(r).toMatchObject({ requests: 3, errors: 3, dropped: 7, achievedRate: 3 });
+    expect(breaches([r!]).map((b) => b.reason)).toEqual([
+      '3 failed requests',
+      '7 arrivals were not sent (too many requests still open)',
+      'only 3/s of 10/s were sent',
+    ]);
   });
 });

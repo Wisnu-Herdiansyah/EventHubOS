@@ -18,9 +18,16 @@ export interface Scenario {
 
 export interface ScenarioResult {
   name: string;
+  /** Requests actually sent. */
   requests: number;
+  /** Sent requests that failed, timed out or answered with a status not in `okStatuses`. */
   errors: number;
-  /** Requests per second asked for, and started as achieved. */
+  /**
+   * Arrivals that were never sent because `maxInFlight` requests were already open. They are
+   * not in `requests`, `achievedRate` or the latencies, and any of them fails the run.
+   */
+  dropped: number;
+  /** Requests per second asked for, and actually sent. */
   targetRate: number;
   achievedRate: number;
   p50Ms: number;
@@ -49,6 +56,7 @@ export function summarize(
   samples: Array<{ ms: number; status: number | 'network' }>,
   ok: (status: number | 'network') => boolean,
   durationSeconds: number,
+  dropped = 0,
 ): ScenarioResult {
   const sorted = samples.map((s) => s.ms).sort((a, b) => a - b);
   const statuses: Record<string, number> = {};
@@ -58,6 +66,7 @@ export function summarize(
     name: scenario.name,
     requests: samples.length,
     errors: samples.filter((s) => !ok(s.status)).length,
+    dropped,
     targetRate: scenario.ratePerSecond,
     achievedRate: round(samples.length / durationSeconds),
     p50Ms: round(percentile(sorted, 0.5)),
@@ -78,6 +87,12 @@ export function breaches(results: ScenarioResult[]): Breach[] {
   for (const r of results) {
     if (r.requests === 0) out.push({ scenario: r.name, reason: 'no requests were made' });
     if (r.errors > 0) out.push({ scenario: r.name, reason: `${r.errors} failed requests` });
+    if (r.dropped > 0) {
+      out.push({
+        scenario: r.name,
+        reason: `${r.dropped} arrivals were not sent (too many requests still open)`,
+      });
+    }
     if (r.p95Ms > r.budgetP95Ms) {
       out.push({ scenario: r.name, reason: `p95 ${r.p95Ms} ms over ${r.budgetP95Ms} ms` });
     }
@@ -93,8 +108,9 @@ export function breaches(results: ScenarioResult[]): Breach[] {
 
 /**
  * Runs every scenario at once for `durationSeconds`. Requests still open at the end are awaited
- * (and counted); at most `maxInFlight` per scenario are open at a time, and a request that would
- * pass it counts as an error rather than queueing, so an overloaded server shows as failures.
+ * (and counted); at most `maxInFlight` per scenario are open at a time. An arrival that would
+ * pass it is dropped rather than queued: it is counted in `dropped`, not as a sent request, so
+ * the achieved rate stays honest and an overloaded server still fails the run.
  */
 export async function runLoad(
   scenarios: Scenario[],
@@ -109,6 +125,7 @@ export async function runLoad(
   const perScenario = scenarios.map(async (scenario) => {
     const samples: Array<{ ms: number; status: number | 'network' }> = [];
     const pending = new Set<Promise<void>>();
+    let dropped = 0;
     const total = Math.floor(scenario.ratePerSecond * durationSeconds);
     for (let i = 0; i < total; i++) {
       const due = started + (i * 1000) / scenario.ratePerSecond;
@@ -116,7 +133,7 @@ export async function runLoad(
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
       if (performance.now() > end) break;
       if (pending.size >= maxInFlight) {
-        samples.push({ ms: timeoutMs, status: 'network' });
+        dropped++;
         continue;
       }
       const t0 = performance.now();
@@ -136,19 +153,31 @@ export async function runLoad(
     }
     await Promise.all(pending);
     const ok = (s: number | 'network') => s !== 'network' && scenario.okStatuses.includes(s);
-    return summarize(scenario, samples, ok, durationSeconds);
+    return summarize(scenario, samples, ok, durationSeconds, dropped);
   });
   return Promise.all(perScenario);
 }
 
 /** A plain-text table of the results. */
 export function formatReport(results: ScenarioResult[]): string {
-  const head = ['scenario', 'requests', 'rate/s', 'errors', 'p50', 'p95', 'p99', 'max', 'budget'];
+  const head = [
+    'scenario',
+    'requests',
+    'rate/s',
+    'errors',
+    'dropped',
+    'p50',
+    'p95',
+    'p99',
+    'max',
+    'budget',
+  ];
   const rows = results.map((r) => [
     r.name,
     String(r.requests),
     String(r.achievedRate),
     String(r.errors),
+    String(r.dropped),
     `${r.p50Ms}`,
     `${r.p95Ms}`,
     `${r.p99Ms}`,

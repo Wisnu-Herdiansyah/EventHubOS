@@ -57,7 +57,8 @@ TEST_DATABASE_ADMIN_URL=postgres://... pnpm load:local
 
 - `LOAD_DURATION_SECONDS` (default 60) and `LOAD_SCALE` (default 1, multiplies every rate).
 - `LOAD_REPORT=path.json` writes the results as JSON.
-- It exits 1 on any error, a p95 over budget, or a rate it could not reach.
+- It exits 1 on any error, a p95 over budget, a dropped arrival (too many requests still open),
+  or a rate it could not reach.
 
 Against staging (an operator step, not yet done): it needs a seeded organization and event on
 staging and the staging visitor-address key, so that each simulated visitor is rate-limited
