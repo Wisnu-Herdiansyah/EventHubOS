@@ -11,5 +11,11 @@ ignoredBuiltDependencies:
 # GHSA-ghv9-86vm-4v8m (cross-spawn, Windows only), reached through argon2 > cross-env. Never run
 # here (argon2's install script is blocked above), but pinned to the fixed release so the audit
 # stays clean. 7.1.2 checked: same publisher, Windows escaping changes only, same dependencies.
+#
+# GHSA-7cfw-w2rf-f3jc (fast-xml-parser <=5.12.0, quadratic-time XMLValidator attribute scan),
+# reached through @google-cloud/storage (packages/kernel, apps/worker). Both storage 8.4.0 and
+# 9.0.0 still declare ^5.3.4, so no storage bump picks up the fix; pinned within the same major.
+# 5.12.1 checked: same trusted publisher, fast-xml-builder ^1.3.1 -> ^1.3.2 the only dependency change.
 overrides:
   'cross-spawn@>=7.0.0 <7.1.0': 7.1.2
+  'fast-xml-parser@>=5.0.0 <5.12.1': ^5.12.1
