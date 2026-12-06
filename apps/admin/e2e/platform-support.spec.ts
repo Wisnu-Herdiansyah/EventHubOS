@@ -107,3 +107,39 @@ test('people who are not staff have no Platform link and no Platform page', asyn
   await expect(page.getByRole('link', { name: 'Platform' })).toHaveCount(0);
   expect((await page.goto('/platform'))?.status()).toBe(404);
 });
+
+test('staff see when a suppressed address will be forgotten (ADR-0074)', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const staff = await verifiedAccount('suppression-staff');
+  await makeStaff(staff.email);
+  const key = await enableMfaViaApi(staff.token);
+  await signInWithCode(page, staff.email, key);
+
+  const tag = randomBytes(4).toString('hex');
+  const bounced = `bounced-${tag}@example.test`;
+  const complained = `complained-${tag}@example.test`;
+  const { default: pg } = await import('pg');
+  const client = new pg.Client({ connectionString: process.env.E2E_FIXTURE_DATABASE_URL });
+  await client.connect();
+  try {
+    await client.query(
+      `INSERT INTO eventhub.email_suppression (address, reason, first_event_at, last_event_at)
+       VALUES ($1, 'bounce', '2026-03-01T00:00:00Z', '2026-03-15T10:00:00Z'),
+              ($2, 'complaint', '2026-03-01T00:00:00Z', '2026-03-15T10:00:00Z')`,
+      [bounced, complained],
+    );
+  } finally {
+    await client.end();
+  }
+
+  const card = page.getByRole('region', { name: 'Email delivery' });
+  await page.goto(`/platform?address=${encodeURIComponent(bounced)}`);
+  await expect(card.getByRole('status')).toContainText(
+    'EventHub forgets this address on 15 March 2027, then tries email to it again.',
+  );
+  await page.goto(`/platform?address=${encodeURIComponent(complained)}`);
+  await expect(card.getByRole('status')).toContainText(
+    'EventHub forgets this address on 15 March 2028',
+  );
+  await expectAccessible(page);
+});

@@ -9,6 +9,7 @@ import { Notice } from '@/components/ui/notice';
 import { PageHeader } from '@/components/ui/page-header';
 import { api, newIdempotencyKey, signInOn401, unwrap } from '@/lib/api';
 import { ApiError } from '@/lib/errors';
+import { formatForgottenOn, suppressionForgottenAt } from '@/lib/suppression';
 import { formatInZone } from '@/lib/time';
 
 export const metadata: Metadata = { title: 'Platform' };
@@ -137,6 +138,11 @@ export default async function PlatformPage({
                     : suppression.liftedAt
                       ? `This address bounced, but the bounce was lifted on ${formatInZone(suppression.liftedAt, 'UTC')} UTC.`
                       : `Email to this address bounced (last ${formatInZone(suppression.lastEventAt, 'UTC')} UTC). Lift it once the person has fixed their mailbox.`}
+                </p>
+                <p className="text-secondary">
+                  EventHub forgets this address on{' '}
+                  {formatForgottenOn(suppressionForgottenAt(suppression))}, then tries email to it
+                  again.
                 </p>
                 {suppression.reason === 'bounce' && !suppression.liftedAt ? (
                   <LiftBounceForm address={address} idempotencyKey={newIdempotencyKey()} />
