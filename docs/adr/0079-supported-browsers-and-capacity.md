@@ -47,7 +47,11 @@ Going over a budget is a decision to record, not something to drift into.
   QR code; an organizer signs in, opens the event and its registrations, and writes an
   announcement in the rich-text editor. They run in Chromium and phone-sized Chrome everywhere,
   and in Firefox, WebKit (Safari's engine) and phone-sized Safari in CI (`E2E_BROWSERS`). The
-  rest of the suite runs in Chromium only.
+  rest of the suite runs in Chromium only. WebKit, like Safari, keeps the Secure `__Host-`
+  session cookie only over HTTPS; Chromium and Firefox also keep it on plain `http://localhost`.
+  So WebKit reaches the admin app through a small HTTPS front in the test runner
+  (`e2e/https-front.ts`), with a self-signed certificate made for that run and deleted after it.
+  The cookie is not weakened for tests.
 - **Page-weight budgets.** `e2e/budgets.spec.ts` measures what the browser downloaded
   (Resource Timing) for the public event page and the two heaviest admin pages, and fails over
   budget.
