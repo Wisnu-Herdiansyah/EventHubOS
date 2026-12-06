@@ -44,11 +44,11 @@ interface Mail {
   text: string;
 }
 
-/** Waits for the worker to write an email for `to` and returns its subject and text. */
+/** Waits for the worker to write an email for `to` and returns its subject, text and HTML. */
 export async function mailMessage(
   to: string,
   template: string,
-): Promise<{ subject: string; text: string }> {
+): Promise<{ subject: string; text: string; html?: string }> {
   const deadline = Date.now() + 20_000;
   while (Date.now() < deadline) {
     for (const file of await readdir(MAIL_DIR).catch(() => [] as string[])) {

@@ -13526,6 +13526,16 @@
           "body": {
             "type": "string"
           },
+          "content": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RichText"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "audience": {
             "type": "string",
             "enum": [
@@ -13565,6 +13575,7 @@
           "id",
           "subject",
           "body",
+          "content",
           "audience",
           "createdAt",
           "sentBy",
@@ -17848,6 +17859,9 @@
             "minLength": 1,
             "maxLength": 5000
           },
+          "content": {
+            "$ref": "#/components/schemas/RichText"
+          },
           "audience": {
             "type": "string",
             "enum": [
@@ -17859,7 +17873,6 @@
         },
         "required": [
           "subject",
-          "body",
           "audience"
         ],
         "additionalProperties": false

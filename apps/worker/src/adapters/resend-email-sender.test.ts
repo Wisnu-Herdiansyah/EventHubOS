@@ -149,6 +149,12 @@ describe('ResendEmailSender request', () => {
     });
   });
 
+  it('sends the HTML version alongside the text when the message has one (ADR-0077)', async () => {
+    const m = { ...message(), html: '<p>Hello <strong>there</strong></p>' };
+    await sender().send(m);
+    expect(fake.requests[0]!.body).toMatchObject({ text: m.text, html: m.html });
+  });
+
   it('a retried identical message is deduplicated by the provider', async () => {
     const m = message();
     await sender().send(m);

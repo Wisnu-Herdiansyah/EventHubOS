@@ -1,8 +1,8 @@
 # Repository map against the technical architecture
 
 Where each part of `TECHNICAL_ARCHITECTURE.md` lives, and how far it goes. ADRs explain the
-decisions; `open-decisions.md` lists what blocks the rest. Updated with ADR-0074 (migrations
-`0001`–`0041`).
+decisions; `open-decisions.md` lists what blocks the rest. Updated with ADR-0077 (migrations
+`0001`–`0042`).
 
 **Status words**
 
@@ -87,7 +87,7 @@ decisions; `open-decisions.md` lists what blocks the rest. Updated with ADR-0074
 | Element                     | Location                                                                                                                                                     | Status                                                                                                                          |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
 | Transactional email         | `EmailSender` port, `apps/worker/src/adapters`, `apps/worker/src/consumers`                                                                                  | Done (ADR-0008): Resend plus local fakes; live contract via `pnpm test:live`                                                    |
-| Announcements               | `apps/api/src/modules/announcement`, migration `0022`, worker `send-announcement`                                                                            | Done (ADR-0037)                                                                                                                 |
+| Announcements               | `apps/api/src/modules/announcement`, migrations `0022`, `0042`, worker `send-announcement`                                                                   | Done (ADR-0037); rich text with an HTML email (ADR-0077)                                                                        |
 | Bounces and complaints      | `EmailFeedbackReceiver` port, `apps/api/src/{adapters/resend-email-feedback.ts,modules/email-feedback}`, `apps/worker/src/email-policy.ts`, migration `0026` | Done (ADR-0043). Configure the provider webhook before enabling it                                                              |
 | Email notification settings | `NOTIFICATIONS` in `packages/kernel`, `apps/api/src/modules/notifications`, worker `send-data-download-email`, migration `0031`                              | Done (ADR-0049): per-person, per-organization settings; data download alerts to Owners and Admins; security notices always sent |
 | SMS, WhatsApp               | `WhatsAppSender` port in `packages/kernel/src/messaging.ts`                                                                                                  | Port only (ADR-0072): WhatsApp through Meta Cloud API; Meta adapter, opt-in and templates not built; SMS open (D4)              |

@@ -1,4 +1,4 @@
-import { createDomainEvent } from '@eventhub/kernel';
+import { createDomainEvent, type RichText } from '@eventhub/kernel';
 import { enqueueEvent, writeAudit, type Queryable } from '@eventhub/db';
 
 export const ANNOUNCEMENT_REQUESTED = 'announcement.requested';
@@ -10,6 +10,8 @@ export interface NewAnnouncement {
   correlationId: string;
   subject: string;
   body: string;
+  /** Rich text (ADR-0077), validated by the API; null for a plain-text message. */
+  content?: RichText | null;
   audience: 'registered' | 'registered_and_waitlist' | 'requests';
   /** Why it was sent: an organizer's message, or the notice of a cancellation (ADR-0050). */
   purpose?: 'announcement' | 'cancellation';
@@ -43,14 +45,15 @@ export async function createAnnouncement(
   const statuses = audienceStatuses(a.audience, a.purpose);
   const ins = await client.query<{ id: string }>(
     `INSERT INTO eventhub.announcement
-       (organization_id, event_id, subject, body, audience, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+       (organization_id, event_id, subject, body, content, audience, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
     [
       a.organizationId,
       a.eventId,
       a.subject,
       // Browsers submit text areas with CRLF line breaks; emails use LF.
       a.body.replace(/\r\n?/g, '\n'),
+      a.content ? JSON.stringify(a.content) : null,
       a.audience,
       a.userId,
     ],

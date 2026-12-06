@@ -3,83 +3,17 @@
  * and drawn by EventHub's own renderer: no HTML is ever stored, accepted or produced from it.
  */
 
-/** A run of text with optional marks. */
-export interface TextRun {
-  type: 'text';
-  text: string;
-  /** Present only when set (the stored format has no `false`). */
-  bold?: true;
-  italic?: true;
-}
-
-/** A link: `https:` or `mailto:` only; its text is one or more runs. */
-export interface LinkRun {
-  type: 'link';
-  href: string;
-  children: TextRun[];
-}
-
-export type Inline = TextRun | LinkRun;
-
-export type Block =
-  | { type: 'paragraph'; children: Inline[] }
-  | { type: 'heading'; level: 2 | 3; children: Inline[] }
-  | { type: 'quote'; children: Inline[] }
-  | { type: 'list'; ordered: boolean; items: Inline[][] };
-
-export interface RichText {
-  blocks: Block[];
-}
-
-export { RICH_TEXT_LIMITS, isSafeHref } from '@eventhub/kernel';
+export {
+  RICH_TEXT_LIMITS,
+  inlineText,
+  isSafeHref,
+  richTextLength,
+  richTextToHtml,
+  richTextToPlain,
+} from '@eventhub/kernel';
+export type { Block, Inline, LinkRun, RichText, TextRun } from '@eventhub/kernel';
+import type { Inline, RichText, TextRun } from '@eventhub/kernel';
 import { isSafeHref } from '@eventhub/kernel';
-
-const runsOf = (inline: Inline): TextRun[] => (inline.type === 'link' ? inline.children : [inline]);
-
-/** The text of inline content, without marks. */
-export function inlineText(inlines: Inline[]): string {
-  return inlines
-    .flatMap(runsOf)
-    .map((r) => r.text)
-    .join('');
-}
-
-/** Every character of text in the document (for limits and search). */
-export function richTextLength(rt: RichText): number {
-  return rt.blocks.reduce(
-    (n, b) =>
-      n +
-      (b.type === 'list'
-        ? b.items.reduce((m, item) => m + inlineText(item).length, 0)
-        : inlineText(b.children).length),
-    0,
-  );
-}
-
-/**
- * Plain text for emails and previews: one paragraph per block, list items on their own lines,
- * links followed by their address in brackets unless the text already is the address.
- */
-export function richTextToPlain(rt: RichText): string {
-  const inline = (xs: Inline[]) =>
-    xs
-      .map((x) => {
-        if (x.type === 'text') return x.text;
-        const text = inlineText(x.children);
-        const shown = x.href.startsWith('mailto:') ? x.href.slice('mailto:'.length) : x.href;
-        return text === shown || text === x.href ? text : `${text} (${shown})`;
-      })
-      .join('');
-  return rt.blocks
-    .map((b) => {
-      if (b.type === 'list')
-        return b.items
-          .map((item, i) => `${b.ordered ? `${i + 1}.` : '-'} ${inline(item)}`)
-          .join('\n');
-      return inline(b.children);
-    })
-    .join('\n\n');
-}
 
 /** Plain text (a v1 text section's body) as paragraphs: one per blank-line-separated part. */
 export function richTextFromPlain(text: string): RichText {

@@ -1,11 +1,12 @@
 import { z } from 'zod';
-import { AppError, notFound } from '@eventhub/kernel';
+import { AppError, notFound, richTextToPlain, type RichText } from '@eventhub/kernel';
 import { type Pool } from '@eventhub/db';
 import { runIdempotentCommand } from '../../http/idempotent-command.ts';
 import { defineRoute, type AnyRoute } from '../../http/route.ts';
 import { uuid } from '../../http/schemas.ts';
 import { withOrganization } from '../tenancy/access.ts';
 import { audienceStatuses, createAnnouncement } from './send.ts';
+import { richTextSchema } from '../page/sections.ts';
 
 /**
  * Event announcements (ADR-0037): one plain-text email from the organizer to the people
@@ -35,22 +36,57 @@ const sendBody = z
       .min(1, 'Enter a subject.')
       .max(150)
       .refine((s) => !ANY_CONTROL.test(s), 'Use one line of plain text.'),
+    /** The message as plain text. Send this or `content`, not both. */
     body: z
       .string()
       .trim()
       .min(1, 'Write a message.')
       .max(5000)
-      .refine((s) => !BODY_CONTROL.test(s), 'Use plain text.'),
+      .refine((s) => !BODY_CONTROL.test(s), 'Use plain text.')
+      .optional(),
+    /**
+     * The message as rich text (ADR-0077): structured blocks, never HTML. Its plain-text version
+     * becomes `body` and must fit in 5,000 characters; the email's HTML is rendered from it.
+     */
+    content: richTextSchema.optional(),
     audience: z.enum(AUDIENCES),
   })
   .strict()
+  .superRefine((b, ctx) => {
+    if ((b.body === undefined) === (b.content === undefined)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: b.content === undefined ? ['body'] : ['content'],
+        message:
+          b.content === undefined
+            ? 'Write a message.'
+            : 'Send the message as text or as rich text, not both.',
+      });
+      return;
+    }
+    if (b.content) {
+      const plain = richTextToPlain(b.content);
+      if (plain.trim().length === 0) {
+        ctx.addIssue({ code: 'custom', path: ['content'], message: 'Write a message.' });
+      } else if (plain.length > 5000) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['content'],
+          message: 'Keep the message under 5,000 characters.',
+        });
+      }
+    }
+  })
   .meta({ id: 'SendAnnouncementRequest' });
 
 const announcementSchema = z
   .object({
     id: uuid,
     subject: z.string(),
+    /** The plain-text message (also the rich-text message's plain version). */
     body: z.string(),
+    /** The rich-text message (ADR-0077), or null when it was sent as plain text. */
+    content: richTextSchema.nullable(),
     audience: z.enum(AUDIENCES),
     createdAt: z.iso.datetime(),
     /** Who sent it, while they are still known to the organization. */
@@ -69,6 +105,7 @@ interface AnnouncementRow {
   id: string;
   subject: string;
   body: string;
+  content: RichText | null;
   audience: (typeof AUDIENCES)[number];
   created_at: Date;
   sent_by: string | null;
@@ -81,6 +118,7 @@ const toDto = (r: AnnouncementRow) => ({
   id: r.id,
   subject: r.subject,
   body: r.body,
+  content: r.content,
   audience: r.audience,
   createdAt: r.created_at.toISOString(),
   sentBy: r.sent_by,
@@ -90,7 +128,7 @@ const toDto = (r: AnnouncementRow) => ({
 });
 
 const SELECT_ANNOUNCEMENTS = `
-  SELECT a.id, a.subject, a.body, a.audience, a.created_at,
+  SELECT a.id, a.subject, a.body, a.content, a.audience, a.created_at,
          (SELECT m.out_email FROM eventhub.organization_members($1) m
            WHERE m.out_user_id = a.created_by) AS sent_by,
          count(ar.registration_id)::int AS recipients,
@@ -185,7 +223,9 @@ export function announcementRoutes(pool: Pool): AnyRoute[] {
                   userId: principal.userId,
                   correlationId,
                   subject: body.subject,
-                  body: body.body,
+                  // ADR-0077: rich text is stored as blocks, with its plain version as `body`.
+                  body: body.content ? richTextToPlain(body.content) : body.body!,
+                  content: body.content ?? null,
                   audience: body.audience,
                 });
                 const { rows } = await client.query<AnnouncementRow>(

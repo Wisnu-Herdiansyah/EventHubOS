@@ -414,4 +414,141 @@ describe('announcements', () => {
     ]);
     expect(right.rowCount).toBe(1);
   });
+
+  describe('rich text (ADR-0077)', () => {
+    const run = (text: string, marks: { bold?: true; italic?: true } = {}) => ({
+      type: 'text',
+      text,
+      ...marks,
+    });
+    const CONTENT = {
+      blocks: [
+        { type: 'heading', level: 2, children: [run('Venue change')] },
+        {
+          type: 'paragraph',
+          children: [
+            run('We moved to '),
+            run('Hall B', { bold: true }),
+            run('. See '),
+            { type: 'link', href: 'https://example.com/map', children: [run('the map')] },
+            run('.'),
+          ],
+        },
+        {
+          type: 'list',
+          ordered: false,
+          items: [[run('Doors 08:30')], [run('<script>x</script>')]],
+        },
+      ],
+    };
+    const RICH = { subject: 'Venue change', content: CONTENT, audience: 'registered' };
+
+    it('emails an HTML version rendered by EventHub, with the plain text too', async () => {
+      const t = await publishedEvent();
+      // A name and organization with markup in them stay text in the HTML email.
+      await pools.migrator.query(
+        "UPDATE eventhub.organization SET display_name = '<i>Evil</i> & Co' WHERE id = $1",
+        [t.orgId],
+      );
+      const [a] = await people(t, ['confirmed']);
+      await pools.migrator.query(
+        "UPDATE eventhub.registration SET name = '<b>Ana</b>' WHERE id = $1",
+        [a!.id],
+      );
+      const res = await send(t, RICH);
+      expect(res.statusCode, res.body).toBe(201);
+      expect(res.json().content).toEqual(CONTENT);
+      expect(res.json().body).toBe(
+        'Venue change\n\nWe moved to Hall B. See the map (https://example.com/map).\n\n- Doors 08:30\n- <script>x</script>',
+      );
+      await drain(() => announcementMails(a!.email).length > 0);
+      const m = announcementMails(a!.email)[0]!;
+      expect(m.text).toContain('We moved to Hall B. See the map (https://example.com/map).');
+      expect(m.html).toBeDefined();
+      const html = m.html!;
+      expect(html).toContain('<h2>Venue change</h2>');
+      expect(html).toContain('<strong>Hall B</strong>');
+      expect(html).toContain(
+        '<a href="https://example.com/map" rel="noopener noreferrer">the map</a>',
+      );
+      expect(html).toContain('<li>&lt;script&gt;x&lt;/script&gt;</li>');
+      expect(html).toContain('Hello &lt;b&gt;Ana&lt;/b&gt;,');
+      expect(html).toContain('Sent by &lt;i&gt;Evil&lt;/i&gt; &amp; Co');
+      expect(html).toContain(`https://${t.handle}.eventhub.example/${t.slug}`);
+      expect(html).not.toMatch(/<script|<b>|<i>/);
+      // Stored as blocks with the plain version; no HTML is stored.
+      const stored = await pools.migrator.query<{ content: unknown; body: string }>(
+        'SELECT content, body FROM eventhub.announcement WHERE id = $1',
+        [res.json().id],
+      );
+      expect(stored.rows[0]!.content).toEqual(CONTENT);
+      expect(stored.rows[0]!.body).toBe(res.json().body);
+    });
+
+    it('sends a plain-text announcement as text only, as before', async () => {
+      const t = await publishedEvent();
+      const [a] = await people(t, ['confirmed']);
+      const res = await send(t, MESSAGE);
+      expect(res.json().content).toBeNull();
+      await drain(() => announcementMails(a!.email).length > 0);
+      expect(announcementMails(a!.email)[0]!.html).toBeUndefined();
+    });
+
+    it('takes text or rich text, not both or neither, and checks the content', async () => {
+      const t = await publishedEvent();
+      await people(t, ['confirmed']);
+      const fields = async (payload: object) => {
+        const res = await send(t, payload);
+        expect(res.statusCode, JSON.stringify(payload)).toBe(400);
+        return res.json().error.details.fields.map((f: { path: string }) => f.path) as string[];
+      };
+      expect(await fields({ ...RICH, body: 'Also text' })).toContain('body.content');
+      expect(await fields({ subject: 'x', audience: 'registered' })).toContain('body.body');
+      expect(await fields({ ...RICH, content: { blocks: [] } })).toContain('body.content');
+      expect(
+        await fields({
+          ...RICH,
+          content: {
+            blocks: [
+              {
+                type: 'paragraph',
+                children: [{ type: 'link', href: 'javascript:alert(1)', children: [run('x')] }],
+              },
+            ],
+          },
+        }),
+      ).toContain('body.content.blocks.0.children.0.href');
+      expect(
+        await fields({ ...RICH, content: { blocks: [{ type: 'html', html: '<b>x</b>' }] } }),
+      ).toEqual(expect.arrayContaining([expect.stringMatching(/^body\.content/)]));
+      // Over 5,000 characters as plain text, though within the rich-text limit.
+      const long = {
+        blocks: Array.from({ length: 3 }, () => ({
+          type: 'paragraph',
+          children: [run('x'.repeat(2000))],
+        })),
+      };
+      expect(await fields({ ...RICH, content: long })).toContain('body.content');
+    });
+
+    it('keeps the content function to the worker and to the right organization', async () => {
+      const t = await publishedEvent();
+      await people(t, ['confirmed']);
+      const id = (await send(t, RICH)).json().id as string;
+      await expect(
+        pools.app.query('SELECT eventhub.announcement_content($1, $2)', [id, t.orgId]),
+      ).rejects.toThrow(/permission denied/);
+      const other = await publishedEvent();
+      const wrong = await pools.worker.query<{ c: unknown }>(
+        'SELECT eventhub.announcement_content($1, $2) AS c',
+        [id, other.orgId],
+      );
+      expect(wrong.rows[0]!.c).toBeNull();
+      const right = await pools.worker.query<{ c: unknown }>(
+        'SELECT eventhub.announcement_content($1, $2) AS c',
+        [id, t.orgId],
+      );
+      expect(right.rows[0]!.c).toEqual(CONTENT);
+    });
+  });
 });

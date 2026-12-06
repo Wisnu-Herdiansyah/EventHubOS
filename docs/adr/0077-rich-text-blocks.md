@@ -1,6 +1,6 @@
 # ADR-0077: Rich text as structured blocks, never stored HTML
 
-- Status: accepted; built for the microsite text section (announcements to follow)
+- Status: accepted; built (microsite text section and announcements)
 - Date: 2026-11-26
 - Closes: D13 (rich-text format and sanitizer)
 
@@ -74,7 +74,41 @@ between parsers) and **sanitized HTML** (the largest attack surface).
   - **Browser:** bold from the toolbar, links with their `href` and `rel`, a refused link
     explained, a list block, and content surviving a save and reload, with axe checks.
 
-## Still open
+## Built: announcements
 
-Rich text in announcements: the email needs the HTML and plain-text renderings from the same
-blocks, with the same link rule. A later slice.
+- **Shared code.** The block types, the limits, the link rule, `richTextToPlain` and a new
+  `richTextToHtml` live in `@eventhub/kernel`, used by the API, the worker and the site's
+  renderer (which re-exports them), so all three agree.
+- **Email HTML.** `richTextToHtml` uses fixed tags only: `p`, `h2`/`h3`, `blockquote`,
+  `ul`/`ol`/`li`, `strong`/`em`, and `a` with `rel="noopener noreferrer"`.
+  - Every text and attribute is escaped: `& < > " '`.
+  - Links are re-checked, and an unsafe stored link comes out as plain text.
+  - `EmailMessage` gains an optional `html`, only ever produced by EventHub's renderers. The
+    Resend adapter sends it beside `text`, which is always sent.
+- **Storage** (migration `0042`, expand-only):
+  - `announcement.content` holds the blocks, null for plain-text announcements; it is capped
+    in size and must be an object with a `blocks` array.
+  - `body` stays the plain-text version, so every reader of it keeps working.
+  - The worker reads the content through `announcement_content`, a SECURITY DEFINER function
+    granted to the worker only and scoped to the organization.
+- **API.** `POST …/announcements` takes `body` (plain text) or `content` (rich text), not both
+  and not neither.
+  - With `content`, `body` becomes its plain-text version, which must fit in 5,000 characters.
+  - The response returns `content`.
+  - Cancellation notices stay plain text.
+- **Worker.** A rich-text announcement goes out with both versions. The HTML is the rendered
+  blocks inside a minimal email: greeting, footer and event link, with every name escaped.
+  Plain-text announcements are sent as before.
+- **Admin.** The announcement form uses the same block editor and shows a preview, and a
+  message kept after an error is restored. Sent rich-text announcements show formatted in the
+  list.
+- **Tests:**
+  - **Unit:** the HTML renderer (tags, escaping of text and of a quote in an address, unsafe
+    links as text) and Resend sending `html`.
+  - **Integration:** HTML and text emails, with names and organization containing markup;
+    content stored without HTML; plain text staying text-only; body/content rules, refused
+    links and the plain-text limit; the worker function scoped to its organization.
+  - **Mutation checks:** 15 of 15 caught. One survivor changed nothing in behaviour and was
+    replaced by a stronger mutation.
+  - **Browser:** bold and a list in the form, preview, message kept after an error, both
+    email versions, and the formatted message in the list.
