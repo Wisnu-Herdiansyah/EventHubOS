@@ -42,3 +42,36 @@ export async function publicEventCalendar(
   if (!res.ok) throw new Error(`Calendar lookup failed (HTTP ${res.status})`);
   return (await res.json()) as PublicEventCalendar;
 }
+
+export type TicketOffer = components['schemas']['PublicTicketOffer'];
+export type TicketOrderStatus = components['schemas']['PublicTicketOrderStatus'];
+/** Our order reference (ADR-0081): unguessable, so it is the buyer's only key to the status. */
+export const ORDER_REFERENCE = /^ord-[0-9a-f]{32}$/;
+
+/** What is on sale for an event (ADR-0081); null when the page is not public. */
+export const ticketOffer = cache(
+  async (handle: string, eventSlug: string): Promise<TicketOffer | null> => {
+    if (!HANDLE.test(handle) || !SLUG.test(eventSlug)) return null;
+    const { apiUrl } = siteConfig();
+    const res = await fetch(
+      `${apiUrl}/v1/public/sites/${encodeURIComponent(handle)}/events/${encodeURIComponent(eventSlug)}/tickets`,
+      { cache: 'no-store', headers: { accept: 'application/json' } },
+    );
+    if (res.status === 404 || res.status === 400) return null;
+    if (!res.ok) throw new Error(`Ticket offer lookup failed (HTTP ${res.status})`);
+    return (await res.json()) as TicketOffer;
+  },
+);
+
+/** Where a buyer's order stands; null for an unknown or malformed reference. */
+export async function ticketOrderStatus(reference: string): Promise<TicketOrderStatus | null> {
+  if (!ORDER_REFERENCE.test(reference)) return null;
+  const { apiUrl } = siteConfig();
+  const res = await fetch(`${apiUrl}/v1/public/orders/${reference}`, {
+    cache: 'no-store',
+    headers: { accept: 'application/json' },
+  });
+  if (res.status === 404 || res.status === 400) return null;
+  if (!res.ok) throw new Error(`Order lookup failed (HTTP ${res.status})`);
+  return (await res.json()) as TicketOrderStatus;
+}

@@ -1,0 +1,287 @@
+import type { Metadata } from 'next';
+import { notFound } from 'next/navigation';
+import {
+  AddTicketTypeForm,
+  ArchiveTicketTypeForm,
+  EditTicketTypeForm,
+  TurnOnSellingForm,
+} from '@/components/ticket-forms';
+import { Badge } from '@/components/ui/badge';
+import { buttonClass } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { DataTable } from '@/components/ui/data-table';
+import { EmptyState } from '@/components/ui/empty-state';
+import { Notice } from '@/components/ui/notice';
+import { PageHeader } from '@/components/ui/page-header';
+import { Toast } from '@/components/ui/toast';
+import { api, newIdempotencyKey, signInOn401, unwrap } from '@/lib/api';
+import type { components } from '@/lib/api-types';
+import { ApiError } from '@/lib/errors';
+import { can } from '@/lib/permissions';
+import { ORDER_STATUS_LABELS, ORDER_STATUS_TONES, parseOrderCursor, rupiah } from '@/lib/tickets';
+import { formatInZone } from '@/lib/time';
+
+export const metadata: Metadata = { title: 'Tickets' };
+
+type TicketType = components['schemas']['TicketType'];
+type Order = components['schemas']['TicketOrder'];
+
+const UUID = /^[0-9a-f-]{36}$/i;
+const PAGE_SIZE = 50;
+const NOTICES: Record<string, string> = {
+  selling: 'Ticket sales are on. Add ticket types, and buyers can order them on the event page.',
+  saved: 'Ticket type saved.',
+  archived: 'That ticket type is no longer sold. Orders already made are kept.',
+};
+
+/** Paid tickets for one event (ADR-0081): turning sales on, ticket types, and orders. */
+export default async function TicketsPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ orgId: string; eventId: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const { orgId, eventId } = await params;
+  if (!UUID.test(orgId) || !UUID.test(eventId)) notFound();
+  const sp = await searchParams;
+  const notice = typeof sp.notice === 'string' ? NOTICES[sp.notice] : undefined;
+  const cursor = parseOrderCursor(sp.cursor);
+  const path = { organizationId: orgId, eventId };
+  let org, evt, seller, types: TicketType[];
+  let orders: Order[] | null = null;
+  let nextCursor: string | null = null;
+  try {
+    const client = await api();
+    org = unwrap(
+      await client.GET('/v1/organizations/{organizationId}', {
+        params: { path: { organizationId: orgId } },
+      }),
+    );
+    evt = unwrap(
+      await client.GET('/v1/organizations/{organizationId}/events/{eventId}', { params: { path } }),
+    );
+    [seller, types] = await Promise.all([
+      client
+        .GET('/v1/organizations/{organizationId}/payments/seller-account', {
+          params: { path: { organizationId: orgId } },
+        })
+        .then(unwrap),
+      client
+        .GET('/v1/organizations/{organizationId}/events/{eventId}/ticket-types', {
+          params: { path },
+        })
+        .then(unwrap)
+        .then((r) => r.data),
+    ]);
+    if (can(org.role, 'registration.manage')) {
+      const page = unwrap(
+        await client.GET('/v1/organizations/{organizationId}/events/{eventId}/orders', {
+          params: { path, query: { limit: PAGE_SIZE, ...(cursor ? { cursor } : {}) } },
+        }),
+      );
+      orders = page.data;
+      nextCursor = page.nextCursor;
+    }
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) notFound();
+    if (error instanceof ApiError && error.status === 400 && cursor) notFound();
+    signInOn401(error, `/orgs/${orgId}/events/${eventId}/tickets`);
+  }
+  const at = { organizationId: orgId, eventId };
+  const canEdit = can(org.role, 'event.update') && evt.lifecycle !== 'archived';
+  const onSale = types.filter((t) => !t.archived);
+  const base = `/orgs/${orgId}/events/${eventId}/tickets`;
+
+  return (
+    <div className="stack">
+      <PageHeader
+        breadcrumbs={[
+          { label: 'Organizations', href: '/' },
+          { label: org.displayName, href: `/orgs/${orgId}` },
+          { label: evt.name, href: `/orgs/${orgId}/events/${eventId}` },
+          { label: 'Tickets' },
+        ]}
+        eyebrow={evt.name}
+        title="Tickets"
+        description="Sell tickets on the event page. Buyers pay on the payment provider’s page; their tickets are held for 15 minutes while they do."
+      />
+      <Toast message={notice} />
+
+      <Card title="Ticket sales" titleId="sales-heading">
+        {!seller.paidCheckoutAvailable ? (
+          <Notice>Ticket sales are not available on this EventHub yet.</Notice>
+        ) : seller.account ? (
+          <p>
+            <Badge tone={seller.account.status === 'active' ? 'success' : 'warning'} dot>
+              {seller.account.status === 'active' ? 'On' : 'Waiting for the payment provider'}
+            </Badge>{' '}
+            {seller.account.status === 'active'
+              ? 'Buyers can order the tickets below on the event page while it is published.'
+              : 'The payment provider still needs your details before tickets can be sold.'}
+          </p>
+        ) : can(org.role, 'billing.manage') ? (
+          <div className="stack-sm">
+            <p>
+              Ticket sales are off for {org.displayName}. Turning them on opens an account for your
+              organization with the payment provider; payments for your tickets go there.
+            </p>
+            <TurnOnSellingForm {...at} idempotencyKey={newIdempotencyKey()} />
+          </div>
+        ) : (
+          <Notice>An Owner or billing admin turns on ticket sales for {org.displayName}.</Notice>
+        )}
+      </Card>
+
+      <Card title="Ticket types" titleId="types-heading">
+        {types.length === 0 ? (
+          <EmptyState
+            icon="layers"
+            title="No ticket types yet"
+            description="Add one with a name, a price and how many there are."
+          />
+        ) : (
+          <DataTable
+            caption="Ticket types"
+            rows={types}
+            rowKey={(t) => t.id}
+            columns={[
+              {
+                key: 'name',
+                header: 'Name',
+                lead: true,
+                cell: (t) => (
+                  <span className="cluster">
+                    <span className="wrap-anywhere">{t.name}</span>
+                    {t.archived ? <Badge>Not sold</Badge> : null}
+                  </span>
+                ),
+              },
+              { key: 'price', header: 'Price', align: 'num', cell: (t) => rupiah(t.priceRupiah) },
+              {
+                key: 'taken',
+                header: 'Paid or held',
+                align: 'num',
+                cell: (t) => `${t.taken} of ${t.quantity}`,
+              },
+              ...(canEdit
+                ? [
+                    {
+                      key: 'actions',
+                      header: 'Actions',
+                      hideHeader: true,
+                      cell: (t: TicketType) =>
+                        t.archived ? null : (
+                          <div className="ticket-actions">
+                            <EditTicketTypeForm
+                              {...at}
+                              idempotencyKey={newIdempotencyKey()}
+                              ticketTypeId={t.id}
+                              version={t.version}
+                              name={t.name}
+                              priceRupiah={t.priceRupiah}
+                              quantity={t.quantity}
+                              taken={t.taken}
+                            />
+                            <ArchiveTicketTypeForm
+                              {...at}
+                              idempotencyKey={newIdempotencyKey()}
+                              ticketTypeId={t.id}
+                              name={t.name}
+                            />
+                          </div>
+                        ),
+                    },
+                  ]
+                : []),
+            ]}
+          />
+        )}
+        {canEdit && onSale.length < 20 ? (
+          <AddTicketTypeForm {...at} idempotencyKey={newIdempotencyKey()} />
+        ) : null}
+      </Card>
+
+      {orders ? (
+        <Card title="Orders" titleId="orders-heading">
+          {orders.length === 0 ? (
+            <p className="text-secondary">No orders yet.</p>
+          ) : (
+            <DataTable
+              caption="Orders"
+              rows={orders}
+              rowKey={(o) => o.id}
+              columns={[
+                {
+                  key: 'buyer',
+                  header: 'Buyer',
+                  lead: true,
+                  cell: (o) => (
+                    <span className="stack-sm">
+                      <span className="wrap-anywhere">{o.buyerName}</span>
+                      <span className="text-secondary text-sm wrap-anywhere">{o.buyerEmail}</span>
+                    </span>
+                  ),
+                },
+                {
+                  key: 'tickets',
+                  header: 'Tickets',
+                  cell: (o) => o.lines.map((l) => `${l.quantity} × ${l.name}`).join(', '),
+                },
+                {
+                  key: 'amount',
+                  header: 'Amount',
+                  align: 'num',
+                  cell: (o) => rupiah(o.amountRupiah),
+                },
+                {
+                  key: 'status',
+                  header: 'Status',
+                  cell: (o) => (
+                    <span className="stack-sm">
+                      <Badge tone={ORDER_STATUS_TONES[o.status]} dot>
+                        {ORDER_STATUS_LABELS[o.status]}
+                      </Badge>
+                      {o.status === 'needs_review' && o.paidAmountRupiah !== null ? (
+                        <span className="text-secondary text-sm">
+                          Paid {rupiah(o.paidAmountRupiah)}
+                        </span>
+                      ) : null}
+                      {o.paidLate ? (
+                        <span className="text-secondary text-sm">
+                          Paid after the hold ended: check the count.
+                        </span>
+                      ) : null}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'when',
+                  header: 'Ordered',
+                  cell: (o) => formatInZone(o.createdAt, evt.timezone),
+                },
+              ]}
+            />
+          )}
+          {nextCursor || cursor ? (
+            <nav aria-label="Order pages" className="cluster pager">
+              {cursor ? (
+                <a className={buttonClass({ variant: 'plain' })} href={base}>
+                  First page
+                </a>
+              ) : null}
+              {nextCursor ? (
+                <a
+                  className={buttonClass({ variant: 'secondary' })}
+                  href={`${base}?cursor=${encodeURIComponent(nextCursor)}`}
+                >
+                  Next page
+                </a>
+              ) : null}
+            </nav>
+          ) : null}
+        </Card>
+      ) : null}
+    </div>
+  );
+}

@@ -212,6 +212,19 @@ function objectStoreConfig(
   };
 }
 
+/** Public event site address with a {handle} placeholder (ADR-0021). */
+const publicSiteUrlField = z
+  .string()
+  .regex(/^https?:\/\/\{handle\}\.[a-z0-9.-]+(:\d+)?$/i, 'e.g. https://{handle}.eventhub.example')
+  .optional();
+
+/**
+ * Payment gateways (ADR-0070, ADR-0081). Only the local fake exists so far: the provider adapter
+ * is built once its account and test mode are set up, and is added here then.
+ */
+export const PAYMENT_GATEWAYS = ['in_memory'] as const;
+const LOCAL_PAYMENT_GATEWAYS: ReadonlySet<string> = new Set(['in_memory']);
+
 const baseSchema = z.object({
   EVENTHUB_ENV: z.enum(DEPLOY_ENVIRONMENTS),
   LOG_LEVEL: z.enum(LOG_LEVELS).default('info'),
@@ -314,7 +327,31 @@ const apiSchema = baseSchema.extend({
     .string()
     .refine((v) => v.includes('-----BEGIN CERTIFICATE-----'), 'Use a PEM certificate')
     .optional(),
+  /**
+   * Paid tickets (ADR-0081): which payment gateway opens checkouts. `in_memory` is a local and
+   * test fake only. Without a gateway, paid checkout is off.
+   */
+  PAYMENT_GATEWAY: z.enum(PAYMENT_GATEWAYS).optional(),
+  /** Secret: the key the `in_memory` gateway signs its test webhooks with (32+ characters). */
+  PAYMENT_TEST_SIGNING_KEY: z.string().min(32).max(200).optional(),
+  /**
+   * EventHub's platform fee on each order (ADR-0081): basis points of the order amount (250 =
+   * 2.5%), plus PLATFORM_FEE_FLAT_RUPIAH per ticket. There is no default: until the rate is set
+   * for an environment, paid checkout stays off.
+   */
+  PLATFORM_FEE_BASIS_POINTS: z.coerce.number().int().min(0).max(10_000).optional(),
+  PLATFORM_FEE_FLAT_RUPIAH: z.coerce.number().int().min(0).max(1_000_000).optional(),
+  /** Where the payment page sends buyers back to (ADR-0081); the same value as the worker's. */
+  PUBLIC_SITE_URL: publicSiteUrlField,
 });
+
+/** Paid checkout settings (ADR-0081); each part null when not configured. */
+export interface PaymentsConfig {
+  /** `signingKey` is a secret: never log. */
+  gateway: { kind: 'in_memory'; signingKey: string } | null;
+  platformFee: { basisPoints: number; flatRupiahPerTicket: number } | null;
+  publicSiteUrl: string | null;
+}
 
 export interface ApiConfig {
   environment: DeployEnvironment;
@@ -342,6 +379,7 @@ export interface ApiConfig {
   objectStore: ObjectStoreConfig | null;
   /** Secret: never log. Null keeps the email feedback webhook off (ADR-0043). */
   emailWebhookSecret: string | null;
+  payments: PaymentsConfig;
 }
 
 export function loadApiConfig(env: Readonly<Record<string, string | undefined>>): ApiConfig {
@@ -384,6 +422,31 @@ export function loadApiConfig(env: Readonly<Record<string, string | undefined>>)
     // database connections are (ADR-0061).
     throw new ConfigError(['VALKEY_URL'], `must use valkeys:// (TLS) in ${c.EVENTHUB_ENV}`);
   }
+  if (c.PAYMENT_GATEWAY && LOCAL_PAYMENT_GATEWAYS.has(c.PAYMENT_GATEWAY)) {
+    if (isRemoteEnvironment(c.EVENTHUB_ENV)) {
+      throw new ConfigError(
+        ['PAYMENT_GATEWAY'],
+        `${c.PAYMENT_GATEWAY} is a local fake and is refused in ${c.EVENTHUB_ENV}`,
+      );
+    }
+    if (!c.PAYMENT_TEST_SIGNING_KEY) {
+      throw new ConfigError(['PAYMENT_TEST_SIGNING_KEY'], `is required with ${c.PAYMENT_GATEWAY}`);
+    }
+  }
+  if (c.PLATFORM_FEE_FLAT_RUPIAH !== undefined && c.PLATFORM_FEE_BASIS_POINTS === undefined) {
+    // Half a fee is a mistake, not a choice: set the rate too (0 for none).
+    throw new ConfigError(
+      ['PLATFORM_FEE_BASIS_POINTS'],
+      'is required with PLATFORM_FEE_FLAT_RUPIAH (0 for no percentage)',
+    );
+  }
+  if (
+    c.PUBLIC_SITE_URL &&
+    isRemoteEnvironment(c.EVENTHUB_ENV) &&
+    !c.PUBLIC_SITE_URL.startsWith('https://')
+  ) {
+    throw new ConfigError(['PUBLIC_SITE_URL'], `must use https in ${c.EVENTHUB_ENV}`);
+  }
   return {
     environment: c.EVENTHUB_ENV,
     breachedPasswordCheck: c.BREACHED_PASSWORD_CHECK,
@@ -414,6 +477,20 @@ export function loadApiConfig(env: Readonly<Record<string, string | undefined>>)
     objectStore: objectStoreConfig(c.EVENTHUB_ENV, c),
     emailWebhookSecret: c.RESEND_WEBHOOK_SECRET ?? null,
     visitorAddressKey: c.VISITOR_ADDRESS_KEY ?? null,
+    payments: {
+      gateway:
+        c.PAYMENT_GATEWAY === 'in_memory'
+          ? { kind: 'in_memory', signingKey: c.PAYMENT_TEST_SIGNING_KEY! }
+          : null,
+      platformFee:
+        c.PLATFORM_FEE_BASIS_POINTS === undefined
+          ? null
+          : {
+              basisPoints: c.PLATFORM_FEE_BASIS_POINTS,
+              flatRupiahPerTicket: c.PLATFORM_FEE_FLAT_RUPIAH ?? 0,
+            },
+      publicSiteUrl: c.PUBLIC_SITE_URL ?? null,
+    },
   };
 }
 
@@ -460,10 +537,7 @@ const workerSchema = baseSchema.extend({
    * (ADR-0021). Used for registration cancel links (ADR-0023); without it emails say to contact
    * the organizer instead.
    */
-  PUBLIC_SITE_URL: z
-    .string()
-    .regex(/^https?:\/\/\{handle\}\.[a-z0-9.-]+(:\d+)?$/i, 'e.g. https://{handle}.eventhub.example')
-    .optional(),
+  PUBLIC_SITE_URL: publicSiteUrlField,
   ...objectStoreFields,
 });
 

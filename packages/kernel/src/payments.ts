@@ -105,10 +105,16 @@ export interface PaymentGateway {
 }
 
 const isRupiah = (n: number) => Number.isSafeInteger(n);
-// Plain HTTPS addresses only: the buyer is sent there by the provider.
+// The buyer is sent there by the provider, so HTTPS only. The one exception is plain HTTP on this
+// machine (localhost, *.localhost, 127.0.0.1, ::1), where local and CI sites run; nothing there is
+// reachable from outside, and remote environments require an https site address (ADR-0081).
+const LOOPBACK_HOST = /^(localhost|[a-z0-9-]+\.localhost|127\.0\.0\.1|\[::1\])$/i;
 const isHttpsUrl = (u: string) => {
   try {
-    return new URL(u).protocol === 'https:';
+    const url = new URL(u);
+    return (
+      url.protocol === 'https:' || (url.protocol === 'http:' && LOOPBACK_HOST.test(url.hostname))
+    );
   } catch {
     return false;
   }

@@ -321,3 +321,110 @@ export async function saveRegistrationDetailsAction(
     return { status: 'error', message: 'Something went wrong. Please try again.', values };
   }
 }
+
+/** What the ticket form shows after a submit (ADR-0081). */
+export interface OrderState {
+  status: 'idle' | 'held' | 'error';
+  message?: string;
+  fields?: Record<string, string>;
+  values?: Record<string, string>;
+  /** Once held: the provider's payment page, until when, and the order's status page. */
+  paymentUrl?: string;
+  expiresAt?: string;
+  amountRupiah?: number;
+  statusPath?: string;
+}
+
+const ORDER_FIELD = /^body\.(name|email|privacyConsent|lines)/;
+const TYPE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const CHECKOUT_KEY = TYPE_ID;
+
+/**
+ * Orders tickets (ADR-0081): the API holds them and answers with the provider's payment page,
+ * which the buyer opens from a plain link. The checkout key comes with the page, so submitting
+ * twice finds the same order. The API applies every rule; this only relays and explains.
+ */
+export async function orderTicketsAction(
+  handle: string,
+  eventSlug: string,
+  checkoutKey: string,
+  ticketTypeIds: string[],
+  _prev: OrderState,
+  form: FormData,
+): Promise<OrderState> {
+  const values: Record<string, string> = { name: text(form, 'name'), email: text(form, 'email') };
+  const lines: Array<{ ticketTypeId: string; quantity: number }> = [];
+  for (const id of ticketTypeIds.slice(0, 20)) {
+    if (!TYPE_ID.test(id)) continue;
+    const raw = text(form, `qty-${id}`);
+    values[`qty-${id}`] = raw;
+    const quantity = /^\d{1,2}$/.test(raw) ? Number(raw) : 0;
+    if (quantity > 0) lines.push({ ticketTypeId: id, quantity });
+  }
+  if (!HANDLE.test(handle) || !SLUG.test(eventSlug) || !CHECKOUT_KEY.test(checkoutKey)) {
+    return { status: 'error', message: 'This page is not available.' };
+  }
+  if (lines.length === 0) {
+    return {
+      status: 'error',
+      message: 'Choose at least one ticket.',
+      fields: { lines: 'Choose at least one ticket.' },
+      values,
+    };
+  }
+  try {
+    const res = await fetch(
+      `${siteConfig().apiUrl}/v1/public/sites/${handle}/events/${eventSlug}/orders`,
+      {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'content-type': 'application/json', ...(await forwardedFor()) },
+        body: JSON.stringify({
+          checkoutKey,
+          name: values.name,
+          email: values.email,
+          privacyConsent: form.get('privacyConsent') === 'yes',
+          website: text(form, 'website'),
+          lines,
+        }),
+      },
+    );
+    const body = (await res.json().catch(() => ({}))) as {
+      reference?: string;
+      paymentUrl?: string;
+      amountRupiah?: number;
+      expiresAt?: string;
+      error?: {
+        message?: string;
+        details?: { reason?: string; fields?: Array<{ path: string; message: string }> };
+      };
+    };
+    if (res.status === 201 && body.paymentUrl?.startsWith('https://') && body.reference) {
+      return {
+        status: 'held',
+        paymentUrl: body.paymentUrl,
+        expiresAt: body.expiresAt,
+        amountRupiah: body.amountRupiah,
+        statusPath: `/orders/${body.reference}`,
+      };
+    }
+    const fields: Record<string, string> = {};
+    for (const f of body.error?.details?.fields ?? []) {
+      const m = ORDER_FIELD.exec(f.path);
+      if (m) fields[m[1]!] ??= f.message;
+    }
+    if (Object.keys(fields).length > 0) {
+      return { status: 'error', message: 'Check the highlighted fields.', fields, values };
+    }
+    if (res.status === 429) {
+      return { status: 'error', message: 'Too many attempts. Please wait a minute.', values };
+    }
+    return {
+      status: 'error',
+      message: body.error?.message ?? 'Tickets are not available right now.',
+      values,
+    };
+  } catch {
+    return { status: 'error', message: 'Something went wrong. Please try again.', values };
+  }
+}

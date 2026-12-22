@@ -465,6 +465,13 @@ export default async function EventPage({
             >
               Registrations
             </ButtonLink>
+            <ButtonLink
+              variant="secondary"
+              icon="layers"
+              href={`/orgs/${orgId}/events/${eventId}/tickets`}
+            >
+              Tickets
+            </ButtonLink>
             {can(org.role, 'communication.send') ? (
               <ButtonLink
                 variant="secondary"

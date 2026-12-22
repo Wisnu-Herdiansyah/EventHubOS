@@ -1,0 +1,161 @@
+'use client';
+
+import { useActionState } from 'react';
+import {
+  archiveTicketTypeAction,
+  createTicketTypeAction,
+  turnOnSellingAction,
+  updateTicketTypeAction,
+} from '@/app/actions/tickets';
+import { initialFormState } from '@/lib/errors';
+import { Field, FormMessage, SubmitButton } from './form';
+
+interface At {
+  organizationId: string;
+  eventId: string;
+  idempotencyKey: string;
+}
+
+function Hidden({ organizationId, eventId, idempotencyKey }: At) {
+  return (
+    <>
+      <input type="hidden" name="organizationId" value={organizationId} />
+      <input type="hidden" name="eventId" value={eventId} />
+      <input type="hidden" name="idempotencyKey" value={idempotencyKey} />
+    </>
+  );
+}
+
+/** Creates the organization's seller account with the payment provider (ADR-0081). */
+export function TurnOnSellingForm(props: At) {
+  const [state, action] = useActionState(turnOnSellingAction, initialFormState);
+  return (
+    <form action={action} className="form" noValidate>
+      <FormMessage state={state} />
+      <Hidden {...props} />
+      <div className="form__actions">
+        <SubmitButton pendingLabel="Turning on…">Turn on ticket sales</SubmitButton>
+      </div>
+    </form>
+  );
+}
+
+/** Adds a ticket type: name, price in whole rupiah, how many. */
+export function AddTicketTypeForm(props: At) {
+  const [state, action] = useActionState(createTicketTypeAction, initialFormState);
+  return (
+    <form action={action} className="form" noValidate aria-labelledby="add-ticket-heading">
+      <h3 id="add-ticket-heading" className="section-title">
+        Add a ticket type
+      </h3>
+      <FormMessage state={state} />
+      <Hidden {...props} />
+      <div className="form__row">
+        <Field name="name" id="add-name" label="Name" state={state} required maxLength={80} />
+        <Field
+          name="priceRupiah"
+          id="add-price"
+          label="Price (Rp)"
+          hint="Whole rupiah, e.g. 150000 or 150.000"
+          state={state}
+          required
+          inputMode="numeric"
+          maxLength={20}
+        />
+        <Field
+          name="quantity"
+          id="add-quantity"
+          label="How many"
+          type="number"
+          min={1}
+          state={state}
+          required
+          inputMode="numeric"
+        />
+      </div>
+      <div className="form__actions">
+        <SubmitButton pendingLabel="Adding…">Add ticket type</SubmitButton>
+      </div>
+    </form>
+  );
+}
+
+/** Changes a ticket type; a new price applies to new orders only. */
+export function EditTicketTypeForm(
+  props: At & {
+    ticketTypeId: string;
+    version: number;
+    name: string;
+    priceRupiah: number;
+    quantity: number;
+    taken: number;
+  },
+) {
+  const [state, action] = useActionState(updateTicketTypeAction, initialFormState);
+  const p = `edit-${props.ticketTypeId}`;
+  return (
+    <details className="ticket-edit" open={state.ok === false ? true : undefined}>
+      <summary>
+        Edit<span className="visually-hidden"> {props.name}</span>
+      </summary>
+      <form action={action} className="form" noValidate>
+        <FormMessage state={state} />
+        <Hidden {...props} />
+        <input type="hidden" name="ticketTypeId" value={props.ticketTypeId} />
+        <input type="hidden" name="expectedVersion" value={props.version} />
+        <Field
+          name="name"
+          id={`${p}-name`}
+          label="Name"
+          state={state}
+          required
+          maxLength={80}
+          defaultValue={props.name}
+        />
+        <Field
+          name="priceRupiah"
+          id={`${p}-price`}
+          label="Price (Rp)"
+          hint="Applies to new orders only."
+          state={state}
+          required
+          inputMode="numeric"
+          maxLength={20}
+          defaultValue={String(props.priceRupiah)}
+        />
+        <Field
+          name="quantity"
+          id={`${p}-quantity`}
+          label="How many"
+          hint={props.taken > 0 ? `At least ${props.taken}: paid or held now.` : undefined}
+          type="number"
+          min={Math.max(1, props.taken)}
+          state={state}
+          required
+          inputMode="numeric"
+          defaultValue={props.quantity}
+        />
+        <div className="form__actions">
+          <SubmitButton size="sm" pendingLabel="Saving…">
+            Save<span className="visually-hidden"> {props.name}</span>
+          </SubmitButton>
+        </div>
+      </form>
+    </details>
+  );
+}
+
+/** Stops selling a ticket type; orders already made are kept. */
+export function ArchiveTicketTypeForm(props: At & { ticketTypeId: string; name: string }) {
+  const [state, action] = useActionState(archiveTicketTypeAction, initialFormState);
+  return (
+    <form action={action} noValidate>
+      <FormMessage state={state} />
+      <Hidden {...props} />
+      <input type="hidden" name="ticketTypeId" value={props.ticketTypeId} />
+      <SubmitButton size="sm" variant="secondary" pendingLabel="Stopping…">
+        Stop selling<span className="visually-hidden"> {props.name}</span>
+      </SubmitButton>
+    </form>
+  );
+}
