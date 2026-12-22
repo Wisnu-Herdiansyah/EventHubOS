@@ -20,8 +20,9 @@ import {
 type Params = Promise<{ handle: string; eventSlug: string }>;
 
 /**
- * Tickets on sale (ADR-0081) take the place of the free registration form; otherwise the
- * registration form while open or taking a waitlist, or a short status (ADR-0023).
+ * Tickets (ADR-0081) take the place of the free registration form: the ticket form while on
+ * sale, a short status otherwise (ADR-0082). Without tickets, the registration form while open
+ * or taking a waitlist, or a short status (ADR-0023).
  */
 function registerSlot(
   page: PublicEventPageData,
@@ -39,6 +40,17 @@ function registerSlot(
         privacyPolicyUrl={page.privacyPolicyUrl}
         timeZone={page.timezone}
       />
+    );
+  }
+  // ADR-0082: once an event has ticket types, tickets replace free sign-up even while they are
+  // not on sale (the API refuses free sign-up too).
+  if (offer && offer.ticketTypes.length > 0) {
+    return (
+      <p className="site-notice" role="status">
+        {page.registration.state === 'cancelled'
+          ? 'This event is cancelled, so tickets are not on sale.'
+          : 'Tickets are not on sale right now.'}
+      </p>
     );
   }
   const r = page.registration;

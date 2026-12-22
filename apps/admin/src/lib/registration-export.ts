@@ -43,6 +43,9 @@ export function registrationsCsv(e: Export): string {
       `Cancelled at (${tz})`,
       'Cancelled by',
       `Checked in at (${tz})`,
+      // ADR-0082: paid tickets held and used at the door; empty for a free registration.
+      'Tickets',
+      'Tickets used',
       'Staff note',
       ...questions.map((q) => q.label),
     ],
@@ -54,6 +57,8 @@ export function registrationsCsv(e: Export): string {
       local(r.cancelledAt, tz),
       r.cancelledBy ? (BY[r.cancelledBy] ?? r.cancelledBy) : '',
       local(r.checkedInAt, tz),
+      r.tickets ? String(r.tickets.total) : '',
+      r.tickets ? String(r.tickets.checkedIn) : '',
       r.staffNote ?? '',
       ...questions.map((q) => answerText(q, r.answers?.[q.id])),
     ]),
