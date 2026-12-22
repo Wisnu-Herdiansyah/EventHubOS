@@ -21,6 +21,8 @@ const CLASSES: Readonly<Record<string, EmailClass>> = {
   registration_waitlisted: 'requested',
   registration_reminder: 'requested',
   registration_requested: 'requested',
+  // ADR-0082: the buyer just paid; their tickets always go out.
+  tickets_issued: 'requested',
   password_changed: 'transactional', // pragma: allowlist secret
   organization_security_changed: 'transactional',
   registration_promoted: 'transactional',

@@ -477,7 +477,15 @@ describe('event registration', () => {
       const staff = t.members.registration_manager!;
       const first = await t.act(ade, 'check-in', staff);
       expect(first.statusCode, first.body).toBe(200);
-      expect(Object.keys(first.json()).sort()).toEqual(['checkedInAt', 'id', 'status']);
+      // No email at the door; `tickets` and `ticket` are null for a free registration (ADR-0082).
+      expect(Object.keys(first.json()).sort()).toEqual([
+        'checkedInAt',
+        'id',
+        'status',
+        'ticket',
+        'tickets',
+      ]);
+      expect(first.json()).toMatchObject({ tickets: null, ticket: null });
       expect(first.json().checkedInAt).not.toBeNull();
 
       const again = await t.act(ade, 'check-in', staff);

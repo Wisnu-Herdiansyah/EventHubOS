@@ -6,6 +6,8 @@ import {
   lookupTicketAction,
   searchCheckInAction,
   setCheckInAction,
+  setTicketCheckInAction,
+  type CheckInResult,
   type CheckInSearchResult,
 } from '@/app/actions/check-in';
 import type { components } from '@/lib/api-types';
@@ -20,6 +22,12 @@ import { SearchField } from './ui/search-field';
 import { TicketScanner } from './ticket-scanner';
 
 type Attendee = components['schemas']['Registration'];
+
+/** "2 of 3 tickets used" for a ticket holder (ADR-0082), or null for a free registration. */
+function ticketsLine(a: Attendee): string | null {
+  if (!a.tickets) return null;
+  return `${a.tickets.checkedIn} of ${a.tickets.total} ${a.tickets.total === 1 ? 'ticket' : 'tickets'} used`;
+}
 
 /**
  * The door desk (ADR-0028): search, check in, undo. One request per action; the row updates
@@ -93,6 +101,22 @@ export function CheckInDesk(props: {
         setScan({ tone: 'danger', text: `${a.name} is on the waitlist and has no seat.` });
         return;
       }
+      const t = r.ticket;
+      if (t) {
+        // ADR-0082: a paid ticket admits one person, once.
+        const label = `ticket ${t.number} of ${t.of}`;
+        if (t.checkedInAt) {
+          setScan({
+            tone: 'warning',
+            text: `${a.name}’s ${label} was already used at ${timeInZone(t.checkedInAt, props.timezone)}.`,
+          });
+          return;
+        }
+        await admit(a, t.id, () =>
+          setScan({ tone: 'success', text: `${a.name}: ${label} checked in.` }),
+        );
+        return;
+      }
       if (a.checkedInAt) {
         setScan({
           tone: 'warning',
@@ -102,6 +126,39 @@ export function CheckInDesk(props: {
       }
       await toggle(a, (name) => setScan({ tone: 'success', text: `${name} checked in.` }));
     });
+  }
+
+  /** Checks in one scanned paid ticket (ADR-0082). */
+  async function admit(a: Attendee, ticketId: string, onDone: () => void) {
+    const slot = `${ticketId}:in`;
+    const key = keys.current.get(slot) ?? `admin-${crypto.randomUUID()}`;
+    keys.current.set(slot, key);
+    setBusyId(a.id);
+    const r = await setTicketCheckInAction(
+      props.organizationId,
+      props.eventId,
+      ticketId,
+      true,
+      key,
+    );
+    setBusyId(null);
+    if (!r.ok) return handleFailure(r);
+    keys.current.delete(slot);
+    applyResult(a, r, true);
+    setAnnouncement(`${a.name} checked in.`);
+    onDone();
+    input.current?.select();
+  }
+
+  /** Puts an action's result into the list and the counts. */
+  function applyResult(a: Attendee, r: Extract<CheckInResult, { ok: true }>, checkIn: boolean) {
+    setList((l) => ({
+      ...l,
+      checkedIn: l.checkedIn + (checkIn ? 1 : -1),
+      data: l.data.map((x) =>
+        x.id === a.id ? { ...x, checkedInAt: r.checkedInAt, tickets: r.tickets } : x,
+      ),
+    }));
   }
 
   function onSubmit(e: FormEvent) {
@@ -116,8 +173,12 @@ export function CheckInDesk(props: {
     search(query);
   }
 
-  async function toggle(a: Attendee, onDone?: (name: string) => void) {
-    const checkIn = a.checkedInAt === null;
+  /**
+   * Checks a person in or undoes it. A ticket holder (ADR-0082) is checked in one ticket at a
+   * time: `checkIn` says which way.
+   */
+  async function toggle(a: Attendee, onDone?: (name: string) => void, direction?: 'in' | 'out') {
+    const checkIn = direction ? direction === 'in' : a.checkedInAt === null;
     const slot = `${a.id}:${checkIn ? 'in' : 'out'}`;
     const key = keys.current.get(slot) ?? `admin-${crypto.randomUUID()}`;
     keys.current.set(slot, key);
@@ -133,12 +194,16 @@ export function CheckInDesk(props: {
     }
     keys.current.delete(slot);
     setError(null);
-    setList((l) => ({
-      ...l,
-      checkedIn: l.checkedIn + (checkIn ? 1 : -1),
-      data: l.data.map((x) => (x.id === a.id ? { ...x, checkedInAt: r.checkedInAt } : x)),
-    }));
-    setAnnouncement(checkIn ? `${a.name} checked in.` : `Check-in of ${a.name} undone.`);
+    applyResult(a, r, checkIn);
+    setAnnouncement(
+      r.ticket
+        ? checkIn
+          ? `${a.name}: ticket ${r.ticket.number} of ${r.ticket.of} checked in.`
+          : `${a.name}: check-in of ticket ${r.ticket.number} undone.`
+        : checkIn
+          ? `${a.name} checked in.`
+          : `Check-in of ${a.name} undone.`,
+    );
     onDone?.(a.name);
     input.current?.select();
   }
@@ -211,8 +276,37 @@ export function CheckInDesk(props: {
                       {a.staffNote}
                     </span>
                   ) : null}
+                  {a.tickets ? <span className="table__secondary">{ticketsLine(a)}</span> : null}
                 </span>
-                {a.checkedInAt ? (
+                {a.tickets ? (
+                  <>
+                    {a.tickets.checkedIn > 0 ? (
+                      <Button
+                        variant="plain"
+                        size="sm"
+                        disabled={busyId === a.id}
+                        onClick={() => void toggle(a, undefined, 'out')}
+                      >
+                        Undo<span className="visually-hidden"> one ticket of {a.name}</span>
+                      </Button>
+                    ) : null}
+                    {a.tickets.checkedIn < a.tickets.total ? (
+                      <Button
+                        size="sm"
+                        icon="check"
+                        disabled={busyId === a.id}
+                        aria-busy={busyId === a.id}
+                        onClick={() => void toggle(a, undefined, 'in')}
+                      >
+                        Check in one<span className="visually-hidden"> ticket of {a.name}</span>
+                      </Button>
+                    ) : (
+                      <Badge tone="success" dot>
+                        All tickets used
+                      </Badge>
+                    )}
+                  </>
+                ) : a.checkedInAt ? (
                   <>
                     <Badge tone="success" dot>
                       Checked in {timeInZone(a.checkedInAt, props.timezone)}

@@ -16,6 +16,7 @@ describe('email suppression policy (ADR-0043)', () => {
       'password_reset',
       'registration_confirmed',
       'registration_reminder',
+      'tickets_issued',
     ]) {
       expect(maySend(t, 'bounce'), t).toBe(true);
       expect(maySend(t, 'complaint'), t).toBe(true);

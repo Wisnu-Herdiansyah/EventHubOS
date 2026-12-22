@@ -598,9 +598,12 @@ describe('ticket types and orders', () => {
         WHERE organization_id = $1 AND target_type = 'ticket_order' ORDER BY occurred_at, id`,
       [e.orgId],
     );
-    expect(actions.rows.map((r) => r.action)).toEqual([
+    // Written in one transaction with the payment: same time, so compare without order.
+    expect(actions.rows.map((r) => r.action).sort()).toEqual([
       'ticket_order.created',
       'ticket_order.paid',
+      // ADR-0082: the buyer's tickets, in the same transaction as the payment.
+      'ticket_order.tickets_issued',
     ]);
     // No buyer in the audit trail.
     expect(JSON.stringify(actions.rows)).not.toMatch(/Ayu|@example\.test/);

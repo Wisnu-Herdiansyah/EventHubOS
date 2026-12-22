@@ -35,6 +35,7 @@ import {
   sendRegistrationConfirmationConsumer,
   sendRegistrationDeclinedConsumer,
 } from './consumers/send-registration-email.ts';
+import { sendTicketsIssuedConsumer } from './consumers/send-ticket-email.ts';
 import {
   sendPasswordChangedEmailConsumer,
   sendPasswordResetEmailConsumer,
@@ -122,6 +123,7 @@ const consumers = [
   }),
   sendRegistrationCancelledConsumer(emailSender),
   sendRegistrationDeclinedConsumer(emailSender),
+  sendTicketsIssuedConsumer(emailSender, { publicSiteUrl: config.publicSiteUrl }),
   ...(objectStore ? [deleteAssetObjectsConsumer(objectStore)] : []),
 ];
 // PostgreSQL outbox broker (ADR-0009): the outbox table is the durable queue.

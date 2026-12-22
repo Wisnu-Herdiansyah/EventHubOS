@@ -10,7 +10,12 @@ const IDEM = /^admin-[A-Za-z0-9-]{8,80}$/;
 
 type Failure = { ok: false; message: string; reason?: string; redirectTo?: string };
 export type CheckInSearchResult = ({ ok: true } & components['schemas']['CheckInList']) | Failure;
-export type CheckInResult = { ok: true; checkedInAt: string | null } | Failure;
+export type CheckInResult =
+  | ({ ok: true } & Pick<
+      components['schemas']['CheckInResult'],
+      'checkedInAt' | 'tickets' | 'ticket'
+    >)
+  | Failure;
 
 /**
  * The door desk keeps its state in the browser rather than the address bar, so attendee names
@@ -57,7 +62,7 @@ export async function searchCheckInAction(
   }
 }
 
-/** Looks up the one registration a scanned ticket names (ADR-0029). */
+/** Looks up the registration (ADR-0029) or paid ticket (ADR-0082) a scanned code names. */
 export async function lookupTicketAction(
   organizationId: string,
   eventId: string,
@@ -111,7 +116,45 @@ export async function setCheckInAction(
             { params },
           ),
     );
-    return { ok: true, checkedInAt: res.checkedInAt };
+    return { ok: true, checkedInAt: res.checkedInAt, tickets: res.tickets, ticket: res.ticket };
+  } catch (error) {
+    return failure(error, `/orgs/${organizationId}/events/${eventId}/check-in`);
+  }
+}
+
+/** Admits (or un-admits) one person with a scanned paid ticket (ADR-0082). */
+export async function setTicketCheckInAction(
+  organizationId: string,
+  eventId: string,
+  ticketId: string,
+  checkIn: boolean,
+  idempotencyKey: string,
+): Promise<CheckInResult> {
+  if (
+    ![organizationId, eventId, ticketId].every((id) => UUID.test(id)) ||
+    typeof checkIn !== 'boolean'
+  ) {
+    return { ok: false, message: 'Something went wrong. Please try again.' };
+  }
+  const key = IDEM.test(idempotencyKey) ? idempotencyKey : `admin-${randomUUID()}`;
+  const params = {
+    path: { organizationId, eventId, ticketId },
+    header: { 'Idempotency-Key': key },
+  };
+  try {
+    const client = await api();
+    const res = unwrap(
+      checkIn
+        ? await client.POST(
+            '/v1/organizations/{organizationId}/events/{eventId}/tickets/{ticketId}/check-in',
+            { params },
+          )
+        : await client.POST(
+            '/v1/organizations/{organizationId}/events/{eventId}/tickets/{ticketId}/undo-check-in',
+            { params },
+          ),
+    );
+    return { ok: true, checkedInAt: res.checkedInAt, tickets: res.tickets, ticket: res.ticket };
   } catch (error) {
     return failure(error, `/orgs/${organizationId}/events/${eventId}/check-in`);
   }

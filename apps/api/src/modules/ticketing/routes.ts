@@ -3,11 +3,13 @@ import {
   AppError,
   InvalidPaymentRequest,
   WebhookRejected,
+  createDomainEvent,
   notFound,
   type Actor,
   type PaymentGateway,
 } from '@eventhub/kernel';
 import {
+  enqueueEvent,
   setTenantContext,
   withTransaction,
   writeAudit,
@@ -49,6 +51,9 @@ const CURSOR_RE = /^[A-Za-z0-9_-]{1,200}$/;
 const PUBLIC_ORDER_LIMIT = { max: 10, timeWindow: '1 minute' };
 const MAX_WEBHOOK_BODY = 64 * 1024;
 const SYSTEM: Actor = { type: 'system', id: null };
+
+/** Outbox: a paid order's tickets were issued; the worker emails them to the buyer (ADR-0082). */
+export const TICKETS_ISSUED = 'ticket_order.tickets_issued';
 
 const handle = z.string().regex(/^[a-z0-9]([a-z0-9-]{1,38}[a-z0-9])$/);
 const personName = z
@@ -1174,6 +1179,45 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
               provider: gateway.name,
               ...(e.outcome === 'paid' ? { paidAmountRupiah: e.amount } : {}),
             },
+          );
+          if (r.out_result !== 'paid' && r.out_result !== 'paid_late') return;
+          // ADR-0082: the buyer becomes an attendee and gets one ticket per seat, in the same
+          // transaction as the payment, so a paid order never lacks its tickets.
+          const issued = await client.query<{
+            out_outcome: string;
+            out_registration_id: string | null;
+            out_tickets: number;
+            out_registration_created: boolean;
+          }>('SELECT * FROM eventhub.issue_order_tickets($1)', [r.out_order_id]);
+          const t = issued.rows[0]!;
+          if (t.out_outcome !== 'issued' || !t.out_registration_id) return;
+          await audit(
+            client,
+            r.out_organization_id,
+            SYSTEM,
+            'ticket_order.tickets_issued',
+            'ticket_order',
+            r.out_order_id,
+            correlationId,
+            {
+              eventId: r.out_event_id,
+              registrationId: t.out_registration_id,
+              tickets: t.out_tickets,
+              registrationCreated: t.out_registration_created,
+            },
+          );
+          await enqueueEvent(
+            client,
+            createDomainEvent({
+              eventType: TICKETS_ISSUED,
+              schemaVersion: 1,
+              actor: SYSTEM,
+              organizationId: r.out_organization_id,
+              aggregateType: 'ticket_order',
+              aggregateId: r.out_order_id,
+              correlationId,
+              payload: { orderId: r.out_order_id, registrationId: t.out_registration_id },
+            }),
           );
         });
         return { status: 204, body: null };

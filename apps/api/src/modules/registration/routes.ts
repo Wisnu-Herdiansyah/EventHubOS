@@ -80,6 +80,10 @@ const ACCEPTED = {
   message: 'Thank you. Check your email for your confirmation.',
 };
 
+const ticketCountsSchema = z
+  .object({ total: z.number().int(), checkedIn: z.number().int() })
+  .meta({ id: 'TicketCounts' });
+
 const registrationSchema = z
   .object({
     id: uuid,
@@ -117,6 +121,11 @@ const registrationSchema = z
      * so announcements and reminders do not reach them. Why is not shown.
      */
     emailUndeliverable: z.boolean().optional(),
+    /**
+     * Paid tickets this person holds (ADR-0082) and how many have been used at the door, or null
+     * for a free registration.
+     */
+    tickets: ticketCountsSchema.nullable(),
   })
   .meta({ id: 'Registration' });
 
@@ -198,6 +207,7 @@ interface RegistrationRow {
   staff_note: string | null;
   staff_note_updated_at: Date | null;
   answers: Record<string, string | boolean>;
+  tickets: { total: number; checkedIn: number } | null;
 }
 
 const toDto = (r: RegistrationRow) => ({
@@ -217,6 +227,7 @@ const toDto = (r: RegistrationRow) => ({
   staffNote: r.staff_note,
   staffNoteUpdatedAt: r.staff_note_updated_at?.toISOString() ?? null,
   answers: r.answers,
+  tickets: r.tickets,
 });
 
 /** For the door: the same row without the answers (data minimization, ADR-0041). */
@@ -226,7 +237,7 @@ const toDoorDto = (r: RegistrationRow) => {
 };
 
 const REGISTRATION_COLUMNS =
-  'id, name, email, status, created_at, cancelled_at, cancelled_by, checked_in_at, promoted_at, promoted_by, waitlist_closed_at, decided_at, details_updated_at, staff_note, staff_note_updated_at, answers';
+  'id, name, email, status, created_at, cancelled_at, cancelled_by, checked_in_at, promoted_at, promoted_by, waitlist_closed_at, decided_at, details_updated_at, staff_note, staff_note_updated_at, answers, eventhub.registration_ticket_counts(id) AS tickets';
 
 /** For the door: no email confirmation, just who and when (ADR-0028). */
 const checkInResultSchema = z
@@ -234,8 +245,175 @@ const checkInResultSchema = z
     id: uuid,
     status: z.enum(STATUSES),
     checkedInAt: z.iso.datetime().nullable(),
+    /** For a ticket holder (ADR-0082): their tickets after this action, or null. */
+    tickets: ticketCountsSchema.nullable(),
+    /** The ticket this action used or undid (ADR-0082), or null for a free registration. */
+    ticket: z
+      .object({ id: uuid, number: z.number().int(), of: z.number().int() })
+      .nullable()
+      .optional(),
   })
   .meta({ id: 'CheckInResult' });
+
+/** A paid admission ticket at the door (ADR-0082): "ticket 2 of 3". */
+const doorTicketSchema = z
+  .object({
+    id: uuid,
+    number: z.number().int(),
+    of: z.number().int(),
+    checkedInAt: z.iso.datetime().nullable(),
+  })
+  .meta({ id: 'DoorTicket' });
+
+/** REGISTRATION_COLUMNS for a query that names the registration table `alias`. */
+const prefixed = (alias: string) =>
+  REGISTRATION_COLUMNS.split(', ')
+    .map((c) =>
+      c.startsWith('eventhub.registration_ticket_counts')
+        ? `eventhub.registration_ticket_counts(${alias}.id) AS tickets`
+        : `${alias}.${c}`,
+    )
+    .join(', ');
+
+/**
+ * Door counts (ADR-0028), with paid tickets (ADR-0082): a confirmed registration without
+ * tickets is one person; one with tickets is as many people as it holds tickets. Null when the
+ * event is not this organization's.
+ */
+async function doorCounts(
+  client: PoolClient,
+  organizationId: string,
+  eventId: string,
+): Promise<{ confirmed: number; checked_in: number } | null> {
+  const { rows } = await client.query<{ confirmed: number; checked_in: number }>(
+    `SELECT coalesce(sum(CASE WHEN tk.total IS NULL THEN 1 ELSE tk.total END)
+                     FILTER (WHERE r.status = 'confirmed'), 0)::int AS confirmed,
+            coalesce(sum(CASE WHEN tk.total IS NULL
+                              THEN (r.checked_in_at IS NOT NULL)::int
+                              ELSE tk.used END)
+                     FILTER (WHERE r.status = 'confirmed'), 0)::int AS checked_in
+       FROM eventhub.event e
+       LEFT JOIN eventhub.registration r
+         ON r.organization_id = e.organization_id AND r.event_id = e.id
+       LEFT JOIN LATERAL (SELECT count(*) AS total, count(t.checked_in_at) AS used
+                            FROM eventhub.admission_ticket t
+                           WHERE t.registration_id = r.id
+                          HAVING count(*) > 0) tk ON true
+      WHERE e.organization_id = $1 AND e.id = $2
+      GROUP BY e.id`,
+    [organizationId, eventId],
+  );
+  return rows[0] ?? null;
+}
+
+/** At the door: only confirmed people get in; anyone else is told why (ADR-0028, ADR-0035, ADR-0064). */
+function refuseUnadmittable(status: Status): void {
+  if (status === 'waitlisted') {
+    throw new AppError('conflict', 'This person is on the waitlist.', {
+      details: { reason: 'registration_waitlisted' },
+    });
+  }
+  if (status === 'pending') {
+    throw new AppError('conflict', 'This person’s request has not been approved yet.', {
+      details: { reason: 'registration_pending' },
+    });
+  }
+  if (status === 'declined') {
+    throw new AppError('conflict', 'This person’s request was declined.', {
+      details: { reason: 'registration_declined' },
+    });
+  }
+  if (status !== 'confirmed') {
+    throw new AppError('conflict', 'This registration was cancelled.', {
+      details: { reason: 'registration_cancelled' },
+    });
+  }
+}
+
+/**
+ * Checks one paid ticket in or out (ADR-0082). The holder's registration counts as checked in
+ * from their first ticket until their last check-in is undone, so lists and reports still work.
+ * Locks the registration, then the ticket, in the same order as the registration route.
+ */
+async function setTicketCheckIn(
+  client: PoolClient,
+  access: OrganizationAccess,
+  eventId: string,
+  ticketId: string,
+  action: 'check-in' | 'undo-check-in',
+  correlationId: string,
+) {
+  const found = await client.query<{ registration_id: string }>(
+    `SELECT registration_id FROM eventhub.admission_ticket
+      WHERE organization_id = $1 AND event_id = $2 AND id = $3`,
+    [access.organizationId, eventId, ticketId],
+  );
+  const holder = found.rows[0];
+  if (!holder) throw notFound('Ticket');
+  const reg = await client.query<{ status: Status }>(
+    `SELECT status FROM eventhub.registration
+      WHERE organization_id = $1 AND id = $2 AND personal_data_erased_at IS NULL FOR UPDATE`,
+    [access.organizationId, holder.registration_id],
+  );
+  if (!reg.rows[0]) throw notFound('Ticket');
+  if (action === 'check-in') refuseUnadmittable(reg.rows[0].status);
+  const t = await client.query<{ number: number; of: number; checked_in_at: Date | null }>(
+    `SELECT t.number, o.ticket_count AS of, t.checked_in_at
+       FROM eventhub.admission_ticket t
+       JOIN eventhub.ticket_order o ON o.id = t.order_id
+      WHERE t.organization_id = $1 AND t.id = $2
+        FOR UPDATE OF t`,
+    [access.organizationId, ticketId],
+  );
+  const ticket = t.rows[0]!;
+  if (action === 'check-in' && ticket.checked_in_at) {
+    throw new AppError('conflict', 'This ticket has already been used.', {
+      details: { reason: 'already_checked_in' },
+    });
+  }
+  if (action === 'undo-check-in' && !ticket.checked_in_at) {
+    throw new AppError('conflict', 'This ticket has not been used.', {
+      details: { reason: 'not_checked_in' },
+    });
+  }
+  await client.query(
+    action === 'check-in'
+      ? `UPDATE eventhub.admission_ticket SET checked_in_at = now(), checked_in_by = $3
+          WHERE organization_id = $1 AND id = $2`
+      : `UPDATE eventhub.admission_ticket SET checked_in_at = NULL, checked_in_by = NULL
+          WHERE organization_id = $1 AND id = $2 AND $3::uuid IS NOT NULL`,
+    [access.organizationId, ticketId, access.userId],
+  );
+  const { rows } = await client.query<RegistrationRow>(
+    `UPDATE eventhub.registration r
+        SET checked_in_at = CASE WHEN u.used = 0 THEN NULL ELSE coalesce(r.checked_in_at, now()) END,
+            checked_in_by = CASE WHEN u.used = 0 THEN NULL ELSE coalesce(r.checked_in_by, $3) END
+       FROM (SELECT count(checked_in_at) AS used FROM eventhub.admission_ticket
+              WHERE registration_id = $2) u
+      WHERE r.organization_id = $1 AND r.id = $2
+    RETURNING ${prefixed('r')}`,
+    [access.organizationId, holder.registration_id, access.userId],
+  );
+  const row = rows[0]!;
+  await record(
+    client,
+    access.organizationId,
+    { type: 'user', id: access.userId },
+    action === 'check-in'
+      ? 'registration.ticket_checked_in'
+      : 'registration.ticket_check_in_undone',
+    row.id,
+    correlationId,
+    { eventId, ticketId, ticketNumber: ticket.number },
+  );
+  return {
+    id: row.id,
+    status: row.status,
+    checkedInAt: row.checked_in_at?.toISOString() ?? null,
+    tickets: row.tickets,
+    ticket: { id: ticketId, number: ticket.number, of: ticket.of },
+  };
+}
 
 /** `%`, `_` and `\\` are literal in a search, not patterns. */
 const likeEscape = (q: string) => q.replace(/[\\%_]/g, (c) => `\\${c}`);
@@ -588,6 +766,11 @@ export function registrationRoutes(pool: Pool): AnyRoute[] {
           case 'cancelled':
             throw new AppError('conflict', 'This event is cancelled.', {
               details: { reason: 'event_cancelled' },
+            });
+          case 'tickets_only':
+            // ADR-0082: once an event sells tickets, its free sign-up is closed.
+            throw new AppError('conflict', 'This event takes tickets, not free registration.', {
+              details: { reason: 'tickets_only' },
             });
           default:
             throw notFound('Page');
@@ -1456,7 +1639,10 @@ export function registrationRoutes(pool: Pool): AnyRoute[] {
               // eslint-disable-next-line no-control-regex
               .regex(/^[^\u0000-\u001f\u007f]*$/)
               .optional(),
-            /** A scanned ticket: the registration ID from the QR code (ADR-0029). */
+            /**
+             * A scanned ticket: the ID in its QR code, either a registration (ADR-0029) or a paid
+             * admission ticket (ADR-0082).
+             */
             ticket: uuid.optional(),
           })
           .strict()
@@ -1465,9 +1651,12 @@ export function registrationRoutes(pool: Pool): AnyRoute[] {
           status: 200,
           schema: z
             .object({
+              /** People expected at the door: each paid ticket counts as one (ADR-0082). */
               confirmed: z.number().int(),
               checkedIn: z.number().int(),
               data: z.array(registrationSchema),
+              /** The paid ticket a scan named (ADR-0082), when it named one. */
+              ticket: doorTicketSchema.optional(),
             })
             .meta({ id: 'CheckInList' }),
         },
@@ -1479,18 +1668,7 @@ export function registrationRoutes(pool: Pool): AnyRoute[] {
           params.organizationId,
           'attendee.checkin',
           async (client, access) => {
-            const counts = await client.query<{ confirmed: number; checked_in: number }>(
-              `SELECT count(*) FILTER (WHERE r.status = 'confirmed')::int AS confirmed,
-                      count(*) FILTER (WHERE r.status = 'confirmed'
-                                         AND r.checked_in_at IS NOT NULL)::int AS checked_in
-                 FROM eventhub.event e
-                 LEFT JOIN eventhub.registration r
-                   ON r.organization_id = e.organization_id AND r.event_id = e.id
-                WHERE e.organization_id = $1 AND e.id = $2
-                GROUP BY e.id`,
-              [access.organizationId, params.eventId],
-            );
-            const c = counts.rows[0];
+            const c = await doorCounts(client, access.organizationId, params.eventId);
             if (!c) throw notFound('Event');
             if (query.ticket) {
               // Any status, so the door can say "cancelled"; only this organization's event.
@@ -1499,12 +1677,51 @@ export function registrationRoutes(pool: Pool): AnyRoute[] {
                   WHERE organization_id = $1 AND event_id = $2 AND personal_data_erased_at IS NULL AND id = $3`,
                 [access.organizationId, params.eventId, query.ticket],
               );
+              if (t.rows.length > 0) {
+                return {
+                  status: 200,
+                  body: {
+                    confirmed: c.confirmed,
+                    checkedIn: c.checked_in,
+                    data: t.rows.map(toDoorDto),
+                  },
+                };
+              }
+              // Not a registration: a paid admission ticket (ADR-0082) names its holder.
+              const a = await client.query<
+                RegistrationRow & {
+                  ticket_id: string;
+                  ticket_number: number;
+                  ticket_of: number;
+                  ticket_checked_in_at: Date | null;
+                }
+              >(
+                `SELECT ${prefixed('r')}, t.id AS ticket_id, t.number AS ticket_number,
+                        o.ticket_count AS ticket_of, t.checked_in_at AS ticket_checked_in_at
+                   FROM eventhub.admission_ticket t
+                   JOIN eventhub.registration r ON r.id = t.registration_id
+                   JOIN eventhub.ticket_order o ON o.id = t.order_id
+                  WHERE t.organization_id = $1 AND t.event_id = $2 AND t.id = $3
+                    AND r.personal_data_erased_at IS NULL`,
+                [access.organizationId, params.eventId, query.ticket],
+              );
+              const row = a.rows[0];
               return {
                 status: 200,
                 body: {
                   confirmed: c.confirmed,
                   checkedIn: c.checked_in,
-                  data: t.rows.map(toDoorDto),
+                  data: row ? [toDoorDto(row)] : [],
+                  ...(row
+                    ? {
+                        ticket: {
+                          id: row.ticket_id,
+                          number: row.ticket_number,
+                          of: row.ticket_of,
+                          checkedInAt: row.ticket_checked_in_at?.toISOString() ?? null,
+                        },
+                      }
+                    : {}),
                 },
               };
             }
@@ -1520,7 +1737,11 @@ export function registrationRoutes(pool: Pool): AnyRoute[] {
             );
             return {
               status: 200,
-              body: { confirmed: c.confirmed, checkedIn: c.checked_in, data: rows.map(toDoorDto) },
+              body: {
+                confirmed: c.confirmed,
+                checkedIn: c.checked_in,
+                data: rows.map(toDoorDto),
+              },
             };
           },
         );
@@ -1570,29 +1791,35 @@ export function registrationRoutes(pool: Pool): AnyRoute[] {
                   );
                   const reg = current.rows[0];
                   if (!reg) throw notFound('Registration');
+                  if (action === 'check-in') refuseUnadmittable(reg.status);
+                  // A ticket holder (ADR-0082) is checked in one ticket at a time: the next
+                  // unused one, or undo the last one used.
+                  const ticket = await client.query<{ id: string }>(
+                    action === 'check-in'
+                      ? `SELECT id FROM eventhub.admission_ticket
+                          WHERE organization_id = $1 AND registration_id = $2
+                          ORDER BY (checked_in_at IS NULL) DESC, number
+                          LIMIT 1`
+                      : `SELECT id FROM eventhub.admission_ticket
+                          WHERE organization_id = $1 AND registration_id = $2
+                          ORDER BY checked_in_at DESC NULLS LAST, number DESC
+                          LIMIT 1`,
+                    [access.organizationId, params.registrationId],
+                  );
+                  if (ticket.rows[0]) {
+                    return {
+                      status: 200,
+                      body: await setTicketCheckIn(
+                        client,
+                        access,
+                        params.eventId,
+                        ticket.rows[0].id,
+                        action,
+                        correlationId,
+                      ),
+                    };
+                  }
                   if (action === 'check-in') {
-                    if (reg.status === 'waitlisted') {
-                      throw new AppError('conflict', 'This person is on the waitlist.', {
-                        details: { reason: 'registration_waitlisted' },
-                      });
-                    }
-                    if (reg.status === 'pending') {
-                      throw new AppError(
-                        'conflict',
-                        'This person’s request has not been approved yet.',
-                        { details: { reason: 'registration_pending' } },
-                      );
-                    }
-                    if (reg.status === 'declined') {
-                      throw new AppError('conflict', 'This person’s request was declined.', {
-                        details: { reason: 'registration_declined' },
-                      });
-                    }
-                    if (reg.status !== 'confirmed') {
-                      throw new AppError('conflict', 'This registration was cancelled.', {
-                        details: { reason: 'registration_cancelled' },
-                      });
-                    }
                     if (reg.checked_in_at) {
                       throw new AppError('conflict', 'This attendee is already checked in.', {
                         details: { reason: 'already_checked_in' },
@@ -1631,9 +1858,60 @@ export function registrationRoutes(pool: Pool): AnyRoute[] {
                       id: row.id,
                       status: row.status,
                       checkedInAt: row.checked_in_at?.toISOString() ?? null,
+                      tickets: null,
+                      ticket: null,
                     },
                   };
                 },
+              ),
+          );
+        },
+      }),
+    ),
+
+    // ADR-0082: a scanned paid ticket admits one person.
+    ...(['check-in', 'undo-check-in'] as const).map((action) =>
+      defineRoute({
+        method: 'POST',
+        path: `/v1/organizations/:organizationId/events/:eventId/tickets/:ticketId/${action}`,
+        operationId: action === 'check-in' ? 'checkInTicket' : 'undoCheckInTicket',
+        summary:
+          action === 'check-in'
+            ? 'Admit one person with a paid ticket. A second use of the same ticket is refused (409).'
+            : 'Undo a ticket check-in made by mistake.',
+        tags: ['registrations'],
+        requires: 'attendee.checkin',
+        idempotent: true,
+        schemas: {
+          params: z.object({ organizationId: uuid, eventId: uuid, ticketId: uuid }).strict(),
+          response: { status: 200, schema: checkInResultSchema },
+        },
+        async handler({ principal, params, correlationId, idempotencyKey, idempotencyScope }) {
+          return withOrganization(
+            pool,
+            principal,
+            params.organizationId,
+            'attendee.checkin',
+            (client, access: OrganizationAccess) =>
+              runIdempotentCommand(
+                client,
+                {
+                  actorId: principal.userId,
+                  scope: idempotencyScope,
+                  key: idempotencyKey!,
+                  body: {},
+                },
+                async () => ({
+                  status: 200,
+                  body: await setTicketCheckIn(
+                    client,
+                    access,
+                    params.eventId,
+                    params.ticketId,
+                    action,
+                    correlationId,
+                  ),
+                }),
               ),
           );
         },

@@ -4,6 +4,7 @@ import {
   API_URL,
   axeScan,
   expectAccessible,
+  mailMessage,
   publishedEvent,
   signIn,
   test,
@@ -40,7 +41,7 @@ async function providerReports(
   expect(res.status).toBe(204);
 }
 
-test('an organizer sells tickets, a buyer orders and pays, and the order shows as paid (ADR-0081)', async ({
+test('an organizer sells tickets, a buyer pays, gets a ticket per seat, and each admits one person at the door (ADR-0081, ADR-0082)', async ({
   page,
   browser,
 }) => {
@@ -126,4 +127,43 @@ test('an organizer sells tickets, a buyer orders and pays, and the order shows a
   await expect(orders).toContainText('Paid');
   await expect(types).toContainText('2 of 3');
   await expectAccessible(page);
+
+  // ADR-0082: the buyer gets one email with a link per ticket, each drawing its own QR code.
+  const mail = await mailMessage(email, 'tickets_issued');
+  expect(mail.subject).toMatch(/^Your 2 tickets: /);
+  const links = [...mail.text.matchAll(/https?:\/\/\S+\/ticket#id=[0-9a-f-]{36}/g)].map(
+    (m) => m[0],
+  );
+  expect(links).toHaveLength(2);
+  expect(new Set(links).size).toBe(2);
+  const holder = await visitor(browser);
+  await holder.page.goto(links[1]!);
+  await expect(holder.page.getByRole('heading', { level: 1 })).toBeVisible();
+  await expect(holder.page.getByRole('img', { name: /Ticket QR code/ })).toBeVisible();
+  await axeScan(holder.page);
+  await holder.context.close();
+
+  // The buyer is now on the attendee list, with their tickets.
+  await page.goto(`/orgs/${t.orgId}/events/${t.eventId}/registrations`);
+  const attendees = page.getByRole('table', { name: 'Attendees' });
+  await expect(attendees).toContainText('Ayu Lestari');
+  await expect(attendees).toContainText('2 paid tickets');
+
+  // At the door: a scanned ticket admits one person, once.
+  await page.goto(`/orgs/${t.orgId}/events/${t.eventId}/check-in`);
+  await expect(page.getByText('0 of 2', { exact: true })).toBeVisible();
+  const search = page.getByRole('searchbox', { name: 'Find an attendee' });
+  await search.fill(links[1]!);
+  await page.getByRole('button', { name: 'Find' }).click();
+  await expect(page.getByText('Ayu Lestari: ticket 2 of 2 checked in.')).toBeVisible();
+  await expect(page.getByText('1 of 2', { exact: true })).toBeVisible();
+  await search.fill(links[1]!);
+  await page.getByRole('button', { name: 'Find' }).click();
+  await expect(page.getByText(/Ayu Lestari’s ticket 2 of 2 was already used at/)).toBeVisible();
+  await expect(page.getByText('1 of 2 tickets used')).toBeVisible();
+  await expectAccessible(page);
+  // The second guest comes by name: staff check in one more ticket.
+  await page.getByRole('button', { name: 'Check in one ticket of Ayu Lestari' }).click();
+  await expect(page.getByText('All tickets used')).toBeVisible();
+  await expect(page.getByText('2 of 2', { exact: true })).toBeVisible();
 });
