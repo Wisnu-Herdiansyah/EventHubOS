@@ -267,6 +267,12 @@ export default async function EventPage({
               closed for good, and the public page and calendar file say so.
             </p>
             <p className="wrap-anywhere">Reason: {evt.cancellation.reason}</p>
+            {can(org.role, 'billing.manage') ? (
+              <p>
+                Paid tickets are not refunded automatically.{' '}
+                <Link href={`/orgs/${orgId}/events/${eventId}/tickets`}>Refund paid orders</Link>
+              </p>
+            ) : null}
           </Notice>
         ) : canCancel ? (
           <Card

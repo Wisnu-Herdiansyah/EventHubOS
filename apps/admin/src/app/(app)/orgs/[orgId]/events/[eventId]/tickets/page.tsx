@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
+import { RefundEventDialog } from '@/components/refund-event';
 import {
   AddTicketTypeForm,
   ArchiveTicketTypeForm,
@@ -32,6 +33,7 @@ export const metadata: Metadata = { title: 'Tickets' };
 
 type TicketType = components['schemas']['TicketType'];
 type Order = components['schemas']['TicketOrder'];
+type EventRefunds = components['schemas']['EventRefunds'];
 
 const UUID = /^[0-9a-f-]{36}$/i;
 const PAGE_SIZE = 50;
@@ -60,6 +62,7 @@ export default async function TicketsPage({
   let org, evt, seller, types: TicketType[];
   let orders: Order[] | null = null;
   let nextCursor: string | null = null;
+  let refunds: EventRefunds | null = null;
   try {
     const client = await api();
     org = unwrap(
@@ -92,6 +95,14 @@ export default async function TicketsPage({
       orders = page.data;
       nextCursor = page.nextCursor;
     }
+    // ADR-0084: a cancelled event's orders can be refunded all together.
+    if (evt.cancellation && can(org.role, 'billing.manage') && seller.refundsAvailable) {
+      refunds = unwrap(
+        await client.GET('/v1/organizations/{organizationId}/events/{eventId}/refunds', {
+          params: { path },
+        }),
+      );
+    }
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) notFound();
     if (error instanceof ApiError && error.status === 400 && cursor) notFound();
@@ -118,6 +129,43 @@ export default async function TicketsPage({
         description="Sell tickets on the event page. Buyers pay on the payment provider’s page; their tickets are held for 15 minutes while they do."
       />
       <Toast message={notice} />
+
+      {refunds &&
+      refunds.toRefund.orders + refunds.underWay + refunds.refunded + refunds.elsewhere > 0 ? (
+        <Card
+          title="Refund everyone"
+          titleId="refund-everyone-heading"
+          description="This event is cancelled. Buyers are not refunded until you do it here."
+        >
+          <dl className="details">
+            <dt>To refund</dt>
+            <dd>
+              {refunds.toRefund.orders} ({rupiah(refunds.toRefund.amountRupiah)})
+            </dd>
+            <dt>Under way</dt>
+            <dd>{refunds.underWay}</dd>
+            <dt>Refunded</dt>
+            <dd>{refunds.refunded}</dd>
+            {refunds.failed > 0 ? (
+              <>
+                <dt>Did not go through</dt>
+                <dd>{refunds.failed}, included in “To refund”</dd>
+              </>
+            ) : null}
+            {refunds.elsewhere > 0 ? (
+              <>
+                <dt>Paid elsewhere</dt>
+                <dd>{refunds.elsewhere}: refund these with the payment provider used then</dd>
+              </>
+            ) : null}
+          </dl>
+          <RefundEventDialog
+            {...at}
+            orders={refunds.toRefund.orders}
+            amountRupiah={refunds.toRefund.amountRupiah}
+          />
+        </Card>
+      ) : null}
 
       <Card title="Ticket sales" titleId="sales-heading">
         {!seller.paidCheckoutAvailable ? (

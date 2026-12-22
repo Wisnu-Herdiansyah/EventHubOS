@@ -633,4 +633,175 @@ describe('order refunds', () => {
       client.release();
     }
   });
+
+  describe('of a cancelled event (ADR-0084)', () => {
+    interface Refunds {
+      toRefund: { orders: number; amountRupiah: number };
+      underWay: number;
+      refunded: number;
+      failed: number;
+      elsewhere: number;
+    }
+    interface Run {
+      runStartedAt: string;
+      remaining: number;
+      stopped: string | null;
+      refunds: Refunds;
+    }
+    const cancel = (e: E) =>
+      pools.migrator.query(
+        `UPDATE eventhub.event
+            SET cancelled_at = now(), cancelled_by = $2, cancellation_reason = 'Flooded'
+          WHERE id = $1`,
+        [e.eventId, e.owner.id],
+      );
+    const step = (e: E, runStartedAt?: string, as = e.owner, on = app) =>
+      call(
+        {
+          method: 'POST',
+          url: `${e.base}/refunds`,
+          headers: auth(as),
+          payload: runStartedAt ? { runStartedAt } : {},
+        },
+        on,
+      );
+    async function run(e: E, runStartedAt?: string) {
+      const res = await step(e, runStartedAt);
+      expect(res.statusCode, res.body).toBe(200);
+      return res.json<Run>();
+    }
+    const progress = async (e: E, as = e.owner) =>
+      call({ method: 'GET', url: `${e.base}/refunds`, headers: auth(as) });
+
+    /** An event with `count` paid orders of one ticket each, then cancelled. */
+    async function cancelledWith(count: number, roles: string[] = []) {
+      const e = await event(roles);
+      await selling(e);
+      const type = await addType(e, 'Regular', 100_000, 50);
+      const references: string[] = [];
+      for (let i = 0; i < count; i++) {
+        const o = await order(e, [{ ticketTypeId: type.id, quantity: 1 }]);
+        await pay(o.reference);
+        references.push(o.reference);
+      }
+      return { e, type, references };
+    }
+
+    it('refunds every paid order, a few per call, each exactly once', async () => {
+      const { e, type, references } = await cancelledWith(12);
+      // Not paid: nothing to give back.
+      await order(e, [{ ticketTypeId: type.id, quantity: 1 }]);
+      const early = await step(e);
+      expect(early.statusCode).toBe(409);
+      expect(early.json().error.details.reason).toBe('event_not_cancelled');
+      await cancel(e);
+      expect((await progress(e)).json()).toEqual({
+        toRefund: { orders: 12, amountRupiah: 1_200_000 },
+        underWay: 0,
+        refunded: 0,
+        failed: 0,
+        elsewhere: 0,
+      });
+
+      const calls = gateway.refunds.length;
+      const first = await run(e);
+      expect(first).toMatchObject({ remaining: 2, stopped: null, refunds: { underWay: 10 } });
+      const second = await run(e, first.runStartedAt);
+      expect(second).toMatchObject({
+        remaining: 0,
+        stopped: null,
+        refunds: { toRefund: { orders: 0, amountRupiah: 0 }, underWay: 12 },
+      });
+      // Again, from the start: nothing more is sent.
+      expect((await run(e)).remaining).toBe(0);
+      const sent = gateway.refunds.slice(calls);
+      expect(sent).toHaveLength(12);
+      expect(new Set(sent.map((r) => r.providerCheckoutId)).size).toBe(12);
+
+      const [ticket] = await ticketsOf(references[0]!);
+      expect((await ticketAction(e, ticket!.id, 'check-in')).statusCode).toBe(409);
+      for (const r of sent) await providerSays('refund_succeeded', r.reference);
+      expect((await progress(e)).json()).toMatchObject({ underWay: 0, refunded: 12 });
+      const audited = await refundAudit(e);
+      expect(audited.filter((a) => a === 'ticket_order.refund_requested')).toHaveLength(12);
+    });
+
+    it('lets two people run it at once without refunding anyone twice', async () => {
+      const { e } = await cancelledWith(6);
+      await cancel(e);
+      const calls = gateway.refunds.length;
+      const both = await Promise.all([run(e), run(e)]);
+      expect(both.map((r) => r.stopped)).toEqual([null, null]);
+      expect((await progress(e)).json()).toMatchObject({ toRefund: { orders: 0 }, underWay: 6 });
+      // The two may send the same refund, but only under one reference per order.
+      const references = gateway.refunds.slice(calls).map((r) => r.reference);
+      expect(new Set(references).size).toBe(6);
+    });
+
+    it('stops when the balance runs out or the provider is silent, and carries on later', async () => {
+      const { e } = await cancelledWith(3);
+      await cancel(e);
+      const calls = gateway.refunds.length;
+      gateway.failNext = new RefundRefused('insufficient_balance');
+      const broke = await run(e);
+      expect(broke).toMatchObject({
+        remaining: 2,
+        stopped: 'insufficient_balance',
+        refunds: { toRefund: { orders: 3 }, failed: 1 },
+      });
+      expect(gateway.refunds.length).toBe(calls + 1);
+
+      gateway.failNext = new Error('connection reset');
+      const silent = await run(e);
+      expect(silent).toMatchObject({
+        stopped: 'payment_provider_unavailable',
+        refunds: { toRefund: { orders: 3 }, underWay: 0 },
+      });
+      const unanswered = lastReference();
+      expect(await run(e)).toMatchObject({
+        remaining: 0,
+        stopped: null,
+        refunds: { toRefund: { orders: 0 }, underWay: 3, failed: 0 },
+      });
+      // The unanswered refund went out again under its own reference.
+      expect(gateway.refunds.filter((r) => r.reference === unanswered)).toHaveLength(2);
+    });
+
+    it('goes past an order the provider refuses, and tries it again only in a new run', async () => {
+      const { e } = await cancelledWith(3);
+      await cancel(e);
+      gateway.failNext = new RefundRefused('refused');
+      const first = await run(e);
+      expect(first).toMatchObject({
+        remaining: 0,
+        stopped: null,
+        refunds: { toRefund: { orders: 1 }, underWay: 2, failed: 1 },
+      });
+      const calls = gateway.refunds.length;
+      await run(e, first.runStartedAt);
+      expect(gateway.refunds.length).toBe(calls);
+      expect((await run(e)).refunds).toMatchObject({ toRefund: { orders: 0 }, underWay: 3 });
+    });
+
+    it('is for Owners and billing admins of that organization, when refunds are on', async () => {
+      const roles = ['admin', 'event_manager', 'registration_manager', 'viewer', 'billing_admin'];
+      const { e } = await cancelledWith(1, roles);
+      await cancel(e);
+      for (const role of roles.slice(0, 4)) {
+        expect((await step(e, undefined, e.members[role])).statusCode, role).toBe(403);
+        expect((await progress(e, e.members[role])).statusCode, role).toBe(403);
+      }
+      const b = await event();
+      expect((await step(e, undefined, b.owner)).statusCode).toBe(404);
+      expect((await progress(e, b.owner)).statusCode).toBe(404);
+      const crossed = { ...e, base: `/v1/organizations/${b.orgId}/events/${e.eventId}` };
+      expect((await step(crossed, undefined, b.owner)).statusCode).toBe(404);
+      expect((await progress(crossed, b.owner)).statusCode).toBe(404);
+      const off = await step(e, undefined, e.owner, noRule);
+      expect(off.json().error.details.reason).toBe('refunds_unavailable');
+      const done = await step(e, undefined, e.members.billing_admin);
+      expect(done.json()).toMatchObject({ remaining: 0, refunds: { underWay: 1 } });
+      expect(done.body).not.toMatch(/Ayu|@example/);
+    });
+  });
 });

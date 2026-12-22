@@ -1,7 +1,8 @@
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { expect } from '@playwright/test';
 import {
   API_URL,
+  apiCall,
   axeScan,
   expectAccessible,
   mailMessage,
@@ -206,4 +207,56 @@ test('an organizer sells tickets, a buyer pays, gets a ticket per seat, each adm
   await expect(after.page.getByRole('heading', { name: 'This order was refunded' })).toBeVisible();
   await axeScan(after.page);
   await after.context.close();
+});
+
+test('an Owner refunds every order of a cancelled event in one go (ADR-0084)', async ({ page }) => {
+  const t = await publishedEvent('refund-all');
+  const org = `/v1/organizations/${t.orgId}`;
+  const evt = `${org}/events/${t.eventId}`;
+  await apiCall('POST', `${org}/payments/seller-account`, {}, t.owner.token);
+  const type = await apiCall<{ id: string }>(
+    'POST',
+    `${evt}/ticket-types`,
+    { name: 'Regular', priceRupiah: 150_000, quantity: 20 },
+    t.owner.token,
+  );
+  // More than one step of the run (10 orders).
+  const buyers: string[] = [];
+  for (let i = 0; i < 11; i++) {
+    const email = uniqueEmail(`refund-all-${i}`);
+    buyers.push(email);
+    const o = await apiCall<{ reference: string; paymentUrl: string }>(
+      'POST',
+      `/v1/public/sites/${t.handle}/events/${t.slug}/orders`,
+      {
+        checkoutKey: randomUUID(),
+        name: `Buyer ${i + 1}`,
+        email,
+        privacyConsent: true,
+        lines: [{ ticketTypeId: type.id, quantity: 1 }],
+      },
+      t.owner.token,
+    );
+    await providerReports('paid', o.reference, o.paymentUrl.split('/').pop() ?? '', 150_000);
+  }
+
+  await signIn(page, t.owner.email);
+  await page.goto(`/orgs/${t.orgId}/events/${t.eventId}`);
+  await page.getByRole('button', { name: 'Cancel event' }).click();
+  const cancel = page.getByRole('dialog', { name: 'Cancel this event?' });
+  await cancel.getByLabel('Reason').fill('The venue flooded. We are sorry.');
+  await cancel.getByRole('button', { name: 'Cancel event' }).click();
+  await page.getByRole('link', { name: 'Refund paid orders' }).click();
+
+  const card = page.getByRole('region', { name: 'Refund everyone' });
+  await expect(card).toContainText('11 (Rp 1.650.000)');
+  await card.getByRole('button', { name: 'Refund all 11 orders' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Refund all 11 orders?' });
+  await expectAccessible(page);
+  await dialog.getByRole('button', { name: 'Refund Rp 1.650.000' }).click();
+  await expect(card.getByRole('status')).toContainText('All refunds were sent.');
+  await expect(card).toContainText('0 (Rp 0)');
+  await expect(card.getByRole('button')).toHaveCount(0);
+  await expect(page.getByRole('table', { name: 'Orders' })).toContainText('Refund under way');
+  await expectAccessible(page);
 });
