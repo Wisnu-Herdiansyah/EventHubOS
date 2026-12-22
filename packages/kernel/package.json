@@ -14,7 +14,7 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@google-cloud/storage": "8.4.0",
+    "@google-cloud/storage": "9.1.0",
     "@supabase/storage-js": "2.118.0",
     "zod": "4.6.7"
   },
