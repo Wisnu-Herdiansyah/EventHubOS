@@ -37,7 +37,13 @@ describe('postgres outbox broker', () => {
   afterAll(() => pools.end());
 
   // Other suites leave pending events in the shared database; drain them so ordering is ours.
+  // Some are waiting out a retry delay (outbox-relay's simulated outage, up to a second of
+  // jitter): make them due first, or one comes due in the middle of a test here and is counted.
   beforeEach(async () => {
+    await pools.migrator.query(
+      `UPDATE eventhub.outbox_event SET available_at = now()
+        WHERE status = 'pending' AND available_at > now()`,
+    );
     const sink = new InMemoryEventPublisher();
     while ((await relayOnce(pools.worker, sink, { batchSize: 500, maxAttempts: 5 })).published > 0);
   });
