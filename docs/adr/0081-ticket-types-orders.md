@@ -109,7 +109,7 @@ application role only.
 - The Xendit adapter (open decision D2: test-mode credentials).
 - Ticket emails and QR codes for paid orders; paid orders do not create registrations yet
   (built in ADR-0082).
-- Refunds, cancellations by the buyer, and partial payments.
+- Refunds (built for organizers in ADR-0083), cancellations by the buyer, and partial payments.
 - How long order data is kept (open decision D15). Until then orders are kept, and they are not
   touched by attendee-data erasure (ADR-0074).
 

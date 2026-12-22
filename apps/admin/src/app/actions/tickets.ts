@@ -5,7 +5,7 @@ import { redirect } from 'next/navigation';
 import { api, unwrap } from '@/lib/api';
 import { errorToFormState, type FormState } from '@/lib/errors';
 import { formText, submittedValues } from '@/lib/form-data';
-import { parseRupiah } from '@/lib/tickets';
+import { parseRupiah, refundFailureText } from '@/lib/tickets';
 
 const UUID = /^[0-9a-f-]{36}$/i;
 const SOMETHING_WRONG: FormState = {
@@ -144,4 +144,38 @@ export async function archiveTicketTypeAction(
     return errorToFormState(error);
   }
   redirect(ticketsPage(at.organizationId, at.eventId, 'archived'));
+}
+
+/**
+ * Refunds a whole order (ADR-0083, billing.manage). The order's own ID in the address makes each
+ * redirect a new one, so refunding several orders in a row always shows the current list.
+ */
+export async function refundOrderAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const at = ids(form);
+  const orderId = formText(form, 'orderId');
+  if (!at || !UUID.test(orderId)) return SOMETHING_WRONG;
+  let refund;
+  try {
+    const client = await api();
+    refund = unwrap(
+      await client.POST(
+        '/v1/organizations/{organizationId}/events/{eventId}/orders/{orderId}/refund',
+        {
+          params: {
+            path: { ...at, orderId },
+            header: { 'Idempotency-Key': formText(form, 'idempotencyKey') },
+          },
+        },
+      ),
+    );
+  } catch (error) {
+    // The same key next time: if the provider did not answer, that asks about the same refund.
+    return errorToFormState(error);
+  }
+  if (refund.status === 'failed') {
+    // Refreshing gives the form a new key, so trying again is a new refund.
+    revalidatePath(`/orgs/${at.organizationId}/events/${at.eventId}/tickets`);
+    return { ok: false, message: refundFailureText(refund.failureReason) };
+  }
+  redirect(`${ticketsPage(at.organizationId, at.eventId, 'refund')}&order=${orderId}`);
 }

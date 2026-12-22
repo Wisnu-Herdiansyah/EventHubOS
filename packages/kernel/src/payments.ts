@@ -88,20 +88,69 @@ export interface PaymentEvent {
   occurredAt: Date;
 }
 
+/** Sends the buyer's money back (ADR-0083). */
+export interface RefundRequest {
+  /** Ours, one per attempt. Asking twice with the same reference refunds once. */
+  reference: string;
+  sellerAccountId: string;
+  /** The checkout the buyer paid. */
+  providerCheckoutId: string;
+  /** What the buyer gets back, in whole rupiah. */
+  amount: Rupiah;
+  /** The part of `amount` taken from EventHub's platform fee; the seller pays the rest. */
+  platformFeeReturned: Rupiah;
+}
+
+/** The provider took the request; whether the money moved comes later, by webhook. */
+export interface Refund {
+  providerRefundId: string;
+}
+
+/**
+ * The provider answered that it will not make this refund, so nothing was or will be sent back.
+ * Any other error means the outcome is unknown: ask again with the same reference.
+ */
+export class RefundRefused extends Error {
+  readonly reason: 'insufficient_balance' | 'refused';
+  constructor(reason: 'insufficient_balance' | 'refused') {
+    super(`refund refused: ${reason}`);
+    this.name = 'RefundRefused';
+    this.reason = reason;
+  }
+}
+
+export type RefundOutcome = 'refund_succeeded' | 'refund_failed';
+
+export interface RefundEvent {
+  /** The provider's event ID: retried deliveries of one event share it. */
+  eventId: string;
+  outcome: RefundOutcome;
+  /** Our reference from the refund request. */
+  reference: string;
+  providerRefundId: string;
+  amount: Rupiah;
+  occurredAt: Date;
+}
+
 export interface PaymentGateway {
   readonly name: string;
   createSellerAccount(request: SellerAccountRequest): Promise<SellerAccount>;
   /** Idempotent per `reference`; a different request under a used reference is refused. */
   createCheckout(request: CheckoutRequest): Promise<Checkout>;
   /**
+   * Idempotent per `reference`; a different request under a used reference is refused. Throws
+   * RefundRefused when the provider says no.
+   */
+  createRefund(request: RefundRequest): Promise<Refund>;
+  /**
    * Verifies and parses one webhook delivery. Returns null for event types that carry no
-   * payment outcome (acknowledged and ignored). Throws WebhookRejected otherwise.
+   * payment or refund outcome (acknowledged and ignored). Throws WebhookRejected otherwise.
    */
   parseWebhook(
     rawBody: string,
     headers: Readonly<Record<string, string | undefined>>,
     now: Date,
-  ): PaymentEvent | null;
+  ): PaymentEvent | RefundEvent | null;
 }
 
 const isRupiah = (n: number) => Number.isSafeInteger(n);
@@ -143,6 +192,28 @@ export function assertCheckoutRequest(r: CheckoutRequest): void {
   }
 }
 
+/** Checks a refund request the same way for every adapter, before any provider call. */
+export function assertRefundRequest(r: RefundRequest): void {
+  if (!PAYMENT_REFERENCE.test(r.reference)) {
+    throw new InvalidPaymentRequest('reference', 'lowercase letters, digits and dashes, 8-64');
+  }
+  if (!r.sellerAccountId) throw new InvalidPaymentRequest('sellerAccountId', 'required');
+  if (!r.providerCheckoutId) throw new InvalidPaymentRequest('providerCheckoutId', 'required');
+  if (!isRupiah(r.amount) || r.amount < 1 || r.amount > MAX_CHECKOUT_RUPIAH) {
+    throw new InvalidPaymentRequest('amount', `whole rupiah from 1 to ${MAX_CHECKOUT_RUPIAH}`);
+  }
+  if (
+    !isRupiah(r.platformFeeReturned) ||
+    r.platformFeeReturned < 0 ||
+    r.platformFeeReturned > r.amount
+  ) {
+    throw new InvalidPaymentRequest(
+      'platformFeeReturned',
+      'whole rupiah, at least 0, at most the amount',
+    );
+  }
+}
+
 /** How old a signed webhook may be before it is refused as a replay. */
 export const PAYMENT_WEBHOOK_TOLERANCE_MS = 5 * 60_000;
 
@@ -158,6 +229,7 @@ export class InMemoryPaymentGateway implements PaymentGateway {
   readonly name = 'in_memory';
   readonly #key: string;
   readonly #checkouts = new Map<string, { request: CheckoutRequest; checkout: Checkout }>();
+  readonly #refunds = new Map<string, { request: RefundRequest; refund: Refund }>();
   readonly #accounts = new Map<string, SellerAccount>();
 
   constructor(signingKey: string) {
@@ -202,6 +274,56 @@ export class InMemoryPaymentGateway implements PaymentGateway {
     return Promise.resolve({ ...checkout });
   }
 
+  createRefund(request: RefundRequest): Promise<Refund> {
+    try {
+      assertRefundRequest(request);
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+    const known = this.#refunds.get(request.reference);
+    if (known) {
+      const same =
+        known.request.sellerAccountId === request.sellerAccountId &&
+        known.request.providerCheckoutId === request.providerCheckoutId &&
+        known.request.amount === request.amount &&
+        known.request.platformFeeReturned === request.platformFeeReturned;
+      if (!same) {
+        return Promise.reject(
+          new InvalidPaymentRequest('reference', 'already used for a different refund'),
+        );
+      }
+      return Promise.resolve({ ...known.refund });
+    }
+    const paid = [...this.#checkouts.values()].some(
+      (c) =>
+        c.checkout.providerCheckoutId === request.providerCheckoutId &&
+        c.request.sellerAccountId === request.sellerAccountId,
+    );
+    if (!paid) return Promise.reject(new RefundRefused('refused'));
+    const refund: Refund = { providerRefundId: `rfd_${randomUUID()}` };
+    this.#refunds.set(request.reference, { request: structuredClone(request), refund });
+    return Promise.resolve({ ...refund });
+  }
+
+  /** Test helper: the signed webhook the provider would send for this refund's outcome. */
+  refundWebhookFor(
+    reference: string,
+    outcome: RefundOutcome,
+    sentAt: Date,
+  ): { body: string; headers: Record<string, string> } {
+    const known = this.#refunds.get(reference);
+    if (!known) throw new Error(`in-memory gateway: no refund ${reference}`);
+    const body = JSON.stringify({
+      id: `evt_${randomUUID()}`,
+      type: outcome,
+      reference,
+      refund_id: known.refund.providerRefundId,
+      amount: known.request.amount,
+      occurred_at: sentAt.toISOString(),
+    });
+    return { body, headers: this.#sign(body, sentAt, this.#key) };
+  }
+
   /** Test helper: the signed webhook the provider would send for this checkout's outcome. */
   webhookFor(
     reference: string,
@@ -236,7 +358,7 @@ export class InMemoryPaymentGateway implements PaymentGateway {
     rawBody: string,
     headers: Readonly<Record<string, string | undefined>>,
     now: Date,
-  ): PaymentEvent | null {
+  ): PaymentEvent | RefundEvent | null {
     const sig = headers[SIGNATURE_HEADER];
     const ts = headers[TIMESTAMP_HEADER];
     if (!sig || !ts || !/^\d{1,12}$/.test(ts)) throw new WebhookRejected('signature');
@@ -254,25 +376,23 @@ export class InMemoryPaymentGateway implements PaymentGateway {
     } catch {
       throw new WebhookRejected('malformed');
     }
-    if (p.type !== 'paid' && p.type !== 'expired' && p.type !== 'failed') return null;
+    const isRefund = p.type === 'refund_succeeded' || p.type === 'refund_failed';
+    if (!isRefund && p.type !== 'paid' && p.type !== 'expired' && p.type !== 'failed') return null;
+    const subjectId = isRefund ? p.refund_id : p.checkout_id;
     const occurredAt = new Date(String(p.occurred_at));
     if (
       typeof p.id !== 'string' ||
       typeof p.reference !== 'string' ||
-      typeof p.checkout_id !== 'string' ||
+      typeof subjectId !== 'string' ||
       typeof p.amount !== 'number' ||
       !isRupiah(p.amount) ||
       Number.isNaN(occurredAt.getTime())
     ) {
       throw new WebhookRejected('malformed');
     }
-    return {
-      eventId: p.id,
-      outcome: p.type,
-      reference: p.reference,
-      providerCheckoutId: p.checkout_id,
-      amount: p.amount,
-      occurredAt,
-    };
+    const common = { eventId: p.id, reference: p.reference, amount: p.amount, occurredAt };
+    return isRefund
+      ? { ...common, outcome: p.type as RefundOutcome, providerRefundId: subjectId }
+      : { ...common, outcome: p.type as PaymentOutcome, providerCheckoutId: subjectId };
   }
 }

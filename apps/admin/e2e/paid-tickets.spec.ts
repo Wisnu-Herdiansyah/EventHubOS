@@ -6,27 +6,20 @@ import {
   expectAccessible,
   mailMessage,
   publishedEvent,
+  refundOf,
   signIn,
   test,
   uniqueEmail,
   visitor,
 } from './support';
 
-/** The payment provider reports an outcome: signed as the in-memory gateway signs (ADR-0081). */
-async function providerReports(
-  outcome: 'paid' | 'expired',
-  reference: string,
-  checkoutId: string,
-  amount: number,
-) {
+/** The payment provider sends a webhook, signed as the in-memory gateway signs (ADR-0081). */
+async function providerSends(event: Record<string, unknown>) {
   const key = process.env.E2E_PAYMENT_SIGNING_KEY ?? '';
   const body = JSON.stringify({
     id: `evt_${randomBytes(8).toString('hex')}`,
-    type: outcome,
-    reference,
-    checkout_id: checkoutId,
-    amount,
     occurred_at: new Date().toISOString(),
+    ...event,
   });
   const ts = String(Math.floor(Date.now() / 1000));
   const res = await fetch(`${API_URL}/v1/webhooks/payments`, {
@@ -41,7 +34,15 @@ async function providerReports(
   expect(res.status).toBe(204);
 }
 
-test('an organizer sells tickets, a buyer pays, gets a ticket per seat, and each admits one person at the door (ADR-0081, ADR-0082)', async ({
+/** The payment provider reports a payment's outcome. */
+const providerReports = (
+  outcome: 'paid' | 'expired',
+  reference: string,
+  checkoutId: string,
+  amount: number,
+) => providerSends({ type: outcome, reference, checkout_id: checkoutId, amount });
+
+test('an organizer sells tickets, a buyer pays, gets a ticket per seat, each admits one person at the door, and a refund takes it all back (ADR-0081, ADR-0082, ADR-0083)', async ({
   page,
   browser,
 }) => {
@@ -166,4 +167,43 @@ test('an organizer sells tickets, a buyer pays, gets a ticket per seat, and each
   await page.getByRole('button', { name: 'Check in one ticket of Ayu Lestari' }).click();
   await expect(page.getByText('All tickets used')).toBeVisible();
   await expect(page.getByText('2 of 2', { exact: true })).toBeVisible();
+
+  // ADR-0083: the organizer refunds the order, confirmed in a dialog.
+  await page.goto(`/orgs/${t.orgId}/events/${t.eventId}/tickets`);
+  await orders.getByRole('button', { name: 'Refund Ayu Lestari’s order' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Refund Ayu Lestari’s order?' });
+  await expect(dialog).toContainText('Rp 300.000 goes back to the buyer');
+  await expect(dialog).toContainText('All 2 tickets stop working');
+  await expectAccessible(page);
+  await dialog.getByRole('button', { name: 'Refund Rp 300.000' }).click();
+  await expect(page.getByText('Refund sent to the payment provider.')).toBeVisible();
+  await expect(orders).toContainText('Refund under way');
+  await expect(orders.getByRole('button', { name: /Refund/ })).toHaveCount(0);
+  await expectAccessible(page);
+
+  // Its tickets admit nobody from then on.
+  await page.goto(`/orgs/${t.orgId}/events/${t.eventId}/check-in`);
+  await search.fill(links[0]!);
+  await page.getByRole('button', { name: 'Find' }).click();
+  await expect(page.getByText('Ayu Lestari’s ticket 1 of 2 was refunded.')).toBeVisible();
+  await expect(page.getByText('Tickets refunded')).toBeVisible();
+  await expectAccessible(page);
+
+  // The provider confirms: the seats go back on sale and the buyer is told.
+  const refund = await refundOf(reference);
+  await providerSends({
+    type: 'refund_succeeded',
+    reference: refund.reference,
+    refund_id: refund.providerRefundId,
+    amount: refund.amount,
+  });
+  await page.goto(`/orgs/${t.orgId}/events/${t.eventId}/tickets`);
+  await expect(orders).toContainText('Refunded');
+  await expect(types).toContainText('0 of 3');
+  expect((await mailMessage(email, 'order_refunded')).text).toContain('Rp 300.000');
+  const after = await visitor(browser);
+  await after.page.goto(new URL(statusPath, t.url).toString());
+  await expect(after.page.getByRole('heading', { name: 'This order was refunded' })).toBeVisible();
+  await axeScan(after.page);
+  await after.context.close();
 });

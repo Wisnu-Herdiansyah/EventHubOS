@@ -10817,7 +10817,9 @@
                 "paid",
                 "expired",
                 "failed",
-                "needs_review"
+                "needs_review",
+                "refund_pending",
+                "refunded"
               ]
             }
           },
@@ -10858,6 +10860,163 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TicketOrderList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or Idempotency-Key missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated, or invalid credentials on login",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (missing permission or unverified email)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (also returned for resources in other organizations)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Idempotency-Key reused with a different payload",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error (generic body with correlation ID)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/organizations/{organizationId}/events/{eventId}/orders/{orderId}/refund": {
+      "post": {
+        "operationId": "refundTicketOrder",
+        "summary": "Refund a whole paid order (ADR-0083). Owners and billing admins only (billing.manage). Its tickets stop working at once; the seats go back on sale when the provider confirms. Asking again while a refund is under way or done returns that refund, and sends it if the provider never got it.",
+        "tags": [
+          "ticketing"
+        ],
+        "security": [
+          {
+            "sessionToken": []
+          }
+        ],
+        "x-eventhub-requires": "billing.manage",
+        "parameters": [
+          {
+            "name": "organizationId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "orderId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "X-Correlation-Id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{8,128}$"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.:-]{8,255}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TicketOrderRefund"
                 }
               }
             }
@@ -11362,7 +11521,7 @@
     "/v1/webhooks/payments": {
       "post": {
         "operationId": "receivePaymentWebhook",
-        "summary": "The payment provider's signed webhook: paid, expired or failed. 204 when applied or ignored; 401 for a bad or stale signature. Off (404) without a gateway.",
+        "summary": "The payment provider's signed webhook: a payment paid, expired or failed, or a refund made or failed (ADR-0083). 204 when applied or ignored; 401 for a bad or stale signature. Off (404) without a gateway.",
         "tags": [
           "webhooks"
         ],
@@ -16258,13 +16417,17 @@
                 "type": "null"
               }
             ]
+          },
+          "refunded": {
+            "type": "boolean"
           }
         },
         "required": [
           "id",
           "number",
           "of",
-          "checkedInAt"
+          "checkedInAt",
+          "refunded"
         ],
         "additionalProperties": false
       },
@@ -19057,7 +19220,8 @@
               "awaiting_payment",
               "paid",
               "expired",
-              "failed"
+              "failed",
+              "refunded"
             ]
           },
           "amountRupiah": {
@@ -20088,6 +20252,9 @@
           "paidCheckoutAvailable": {
             "type": "boolean"
           },
+          "refundsAvailable": {
+            "type": "boolean"
+          },
           "account": {
             "anyOf": [
               {
@@ -20122,6 +20289,7 @@
         },
         "required": [
           "paidCheckoutAvailable",
+          "refundsAvailable",
           "account"
         ],
         "additionalProperties": false
@@ -20684,7 +20852,9 @@
               "paid",
               "expired",
               "failed",
-              "needs_review"
+              "needs_review",
+              "refund_pending",
+              "refunded"
             ]
           },
           "amountRupiah": {
@@ -20751,6 +20921,16 @@
               "string",
               "null"
             ]
+          },
+          "refund": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TicketOrderRefund"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -20765,7 +20945,8 @@
           "paidLate",
           "lines",
           "createdAt",
-          "paidAt"
+          "paidAt",
+          "refund"
         ],
         "additionalProperties": false
       },
@@ -20788,6 +20969,59 @@
         "required": [
           "data",
           "nextCursor"
+        ],
+        "additionalProperties": false
+      },
+      "TicketOrderRefund": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "succeeded",
+              "failed"
+            ]
+          },
+          "amountRupiah": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "platformFeeReturnedRupiah": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "sent": {
+            "type": "boolean"
+          },
+          "failureReason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "insufficient_balance",
+                  "refused",
+                  "provider_failed"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requestedAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "amountRupiah",
+          "platformFeeReturnedRupiah",
+          "sent",
+          "failureReason",
+          "requestedAt"
         ],
         "additionalProperties": false
       },

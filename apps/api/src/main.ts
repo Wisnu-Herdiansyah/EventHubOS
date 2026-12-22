@@ -92,6 +92,7 @@ const app = await buildApp({
         ? new InMemoryPaymentGateway(config.payments.gateway.signingKey)
         : null,
     platformFee: config.payments.platformFee,
+    refundPlatformFee: config.payments.refundPlatformFee,
     publicSiteUrl: config.payments.publicSiteUrl,
   },
 });

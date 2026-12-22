@@ -68,6 +68,7 @@ describe('ticket types and orders', () => {
       ticketing: {
         gateway,
         platformFee: { basisPoints: 250, flatRupiahPerTicket: 1_000 },
+        refundPlatformFee: null,
         publicSiteUrl: SITE,
       },
     });
@@ -205,7 +206,11 @@ describe('ticket types and orders', () => {
   it('turns on selling for Owners and billing admins only', async () => {
     const e = await event(['admin', 'billing_admin', 'event_manager']);
     const before = await call({ method: 'GET', url: e.seller, headers: auth(e.owner) });
-    expect(before.json()).toEqual({ paidCheckoutAvailable: true, account: null });
+    expect(before.json()).toEqual({
+      paidCheckoutAvailable: true,
+      refundsAvailable: false,
+      account: null,
+    });
 
     // Admins and event managers cannot sign the organization up with a payment provider.
     for (const role of ['admin', 'event_manager']) {
@@ -250,7 +255,11 @@ describe('ticket types and orders', () => {
   it('keeps paid checkout off until a gateway and a fee are configured', async () => {
     const e = await event();
     const state = await call({ method: 'GET', url: e.seller, headers: auth(e.owner) }, off);
-    expect(state.json()).toEqual({ paidCheckoutAvailable: false, account: null });
+    expect(state.json()).toEqual({
+      paidCheckoutAvailable: false,
+      refundsAvailable: false,
+      account: null,
+    });
     const turnOn = await call(
       { method: 'POST', url: e.seller, headers: { ...auth(e.owner), ...idem() } },
       off,

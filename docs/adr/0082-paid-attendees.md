@@ -77,7 +77,7 @@ separately, and the free sign-up form still showed next to the tickets when they
 ## Out of scope
 
 - Naming each guest (a buyer enters a name per ticket), and transferring a ticket.
-- Refunds and cancelling a single ticket; cancelling the holder's registration refuses all of
+- Refunds (whole orders built in ADR-0083) and cancelling a single ticket; cancelling the holder's registration refuses all of
   their tickets at the door.
 - The Xendit adapter (D2) and order data retention (D15). Ticket rows hold no personal data; once
   the holder's registration data is erased (ADR-0074), the door no longer shows or admits them.

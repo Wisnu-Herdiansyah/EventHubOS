@@ -16,6 +16,7 @@ const HEADLINE = {
   awaiting_payment: 'Waiting for your payment',
   expired: 'This order has expired',
   failed: 'The payment did not go through',
+  refunded: 'This order was refunded',
 } as const;
 
 /**
@@ -38,6 +39,11 @@ export default async function OrderStatusPage({ params }: { params: Params }) {
       {order.status === 'paid' ? (
         <p className="site-notice site-notice--success" role="status">
           Your order is complete. The organizer has your name and email with it.
+        </p>
+      ) : order.status === 'refunded' ? (
+        <p className="site-notice" role="status">
+          The organizer sent back everything you paid, the way you paid it. The tickets from this
+          order no longer work.
         </p>
       ) : order.status === 'awaiting_payment' && order.paymentUrl ? (
         <p className="site-order-actions">

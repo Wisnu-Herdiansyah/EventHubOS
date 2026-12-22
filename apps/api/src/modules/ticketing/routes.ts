@@ -2,11 +2,14 @@ import { z } from 'zod';
 import {
   AppError,
   InvalidPaymentRequest,
+  RefundRefused,
   WebhookRejected,
   createDomainEvent,
   notFound,
   type Actor,
+  type PaymentEvent,
   type PaymentGateway,
+  type RefundEvent,
 } from '@eventhub/kernel';
 import {
   enqueueEvent,
@@ -35,6 +38,8 @@ import { withOrganization } from '../tenancy/access.ts';
 export interface TicketingSettings {
   gateway: PaymentGateway | null;
   platformFee: { basisPoints: number; flatRupiahPerTicket: number } | null;
+  /** Whether a refund returns the platform fee (ADR-0083); null: refunds are off. */
+  refundPlatformFee: 'return' | 'keep' | null;
   /** Public event site address with a {handle} placeholder. */
   publicSiteUrl: string | null;
 }
@@ -54,6 +59,8 @@ const SYSTEM: Actor = { type: 'system', id: null };
 
 /** Outbox: a paid order's tickets were issued; the worker emails them to the buyer (ADR-0082). */
 export const TICKETS_ISSUED = 'ticket_order.tickets_issued';
+/** Outbox: the buyer's money went back; the worker tells them (ADR-0083). */
+export const ORDER_REFUNDED = 'ticket_order.refunded';
 
 const handle = z.string().regex(/^[a-z0-9]([a-z0-9-]{1,38}[a-z0-9])$/);
 const personName = z
@@ -75,12 +82,15 @@ const quantity = z.number().int().min(1).max(100_000);
 const orderReference = z.string().regex(/^ord-[0-9a-f]{32}$/);
 
 const eventParams = z.object({ organizationId: uuid, eventId: uuid }).strict();
+const orderParams = z.object({ organizationId: uuid, eventId: uuid, orderId: uuid }).strict();
 const typeParams = z.object({ organizationId: uuid, eventId: uuid, ticketTypeId: uuid }).strict();
 
 const sellerAccountSchema = z
   .object({
     /** Whether this deployment can take payments at all (gateway, fee and site configured). */
     paidCheckoutAvailable: z.boolean(),
+    /** Whether orders can be refunded here (ADR-0083): a gateway and the fee rule are set. */
+    refundsAvailable: z.boolean(),
     account: z
       .object({
         provider: z.string(),
@@ -108,14 +118,38 @@ const ticketTypeSchema = z
   })
   .meta({ id: 'TicketType' });
 
-const ORDER_STATUSES = ['awaiting_payment', 'paid', 'expired', 'failed', 'needs_review'] as const;
+const ORDER_STATUSES = [
+  'awaiting_payment',
+  'paid',
+  'expired',
+  'failed',
+  'needs_review',
+  'refund_pending',
+  'refunded',
+] as const;
+const refundSchema = z
+  .object({
+    status: z.enum(['pending', 'succeeded', 'failed']),
+    amountRupiah: z.number().int(),
+    /** The part of the amount returned out of EventHub's platform fee. */
+    platformFeeReturnedRupiah: z.number().int(),
+    /** False while the provider has not taken the request: asking again sends it. */
+    sent: z.boolean(),
+    failureReason: z.enum(['insufficient_balance', 'refused', 'provider_failed']).nullable(),
+    requestedAt: z.string(),
+  })
+  .meta({ id: 'TicketOrderRefund' });
+type RefundDto = z.infer<typeof refundSchema>;
 const orderSchema = z
   .object({
     id: z.string(),
     reference: z.string(),
     buyerName: z.string(),
     buyerEmail: z.string(),
-    /** awaiting_payment past its checkout's expiry reads as expired. */
+    /**
+     * awaiting_payment past its checkout's expiry reads as expired. refund_pending: a refund is
+     * under way and its tickets admit nobody (ADR-0083).
+     */
     status: z.enum(ORDER_STATUSES),
     amountRupiah: z.number().int(),
     platformFeeRupiah: z.number().int(),
@@ -131,6 +165,8 @@ const orderSchema = z
     ),
     createdAt: z.string(),
     paidAt: z.string().nullable(),
+    /** The latest refund asked for, if any (ADR-0083). */
+    refund: refundSchema.nullable(),
   })
   .meta({ id: 'TicketOrder' });
 
@@ -182,7 +218,7 @@ const createdOrderSchema = z
 
 const orderStatusSchema = z
   .object({
-    status: z.enum(['awaiting_payment', 'paid', 'expired', 'failed']),
+    status: z.enum(['awaiting_payment', 'paid', 'expired', 'failed', 'refunded']),
     amountRupiah: z.number().int(),
     ticketCount: z.number().int(),
     eventName: z.string(),
@@ -211,7 +247,7 @@ const TYPE_COLUMNS = `t.id, t.event_id, t.name, t.price_rupiah, t.quantity, t.po
   (SELECT coalesce(sum(l.quantity), 0) FROM eventhub.ticket_order_line l
      JOIN eventhub.ticket_order o ON o.id = l.order_id AND o.organization_id = l.organization_id
     WHERE l.ticket_type_id = t.id
-      AND (o.status IN ('paid', 'needs_review')
+      AND ((o.status IN ('paid', 'needs_review') AND o.refunded_at IS NULL)
            OR (o.status = 'awaiting_payment' AND o.hold_until > now()))) AS taken`;
 
 const typeDto = (r: TicketTypeRow) => ({
@@ -232,6 +268,20 @@ const typeDto = (r: TicketTypeRow) => ({
 export function paidCheckoutAvailable(s: TicketingSettings): boolean {
   return s.gateway !== null && s.platformFee !== null && s.publicSiteUrl !== null;
 }
+
+/** Whether this deployment can refund orders: a gateway and the platform-fee rule are set. */
+export function refundsAvailable(s: TicketingSettings): boolean {
+  return s.gateway !== null && s.refundPlatformFee !== null;
+}
+
+/** The latest refund of order `o`, as RefundDto's JSON, or null. */
+const REFUND_JSON = `(SELECT jsonb_build_object('status', f.status, 'amountRupiah', f.amount_rupiah,
+          'platformFeeReturnedRupiah', f.platform_fee_returned_rupiah,
+          'sent', f.provider_refund_id IS NOT NULL, 'failureReason', f.failure_reason,
+          'requestedAt', to_char(f.requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+     FROM eventhub.ticket_refund f
+    WHERE f.order_id = o.id AND f.organization_id = o.organization_id
+    ORDER BY f.requested_at DESC, f.id LIMIT 1)`;
 
 /** The buyer's way back from the payment page: the order's status page on the public site. */
 export function orderReturnUrl(
@@ -260,6 +310,65 @@ async function audit(
     targetId,
     correlationId,
     metadata,
+  });
+}
+
+/** Records what the provider said about a refund, and tells the buyer when it was made. */
+async function applyRefundEvent(
+  pool: Pool,
+  provider: string,
+  e: RefundEvent,
+  correlationId: string,
+): Promise<void> {
+  await withTransaction(pool, {}, async (client) => {
+    const { rows } = await client.query<{
+      out_result: string;
+      out_refund_id: string | null;
+      out_order_id: string | null;
+      out_organization_id: string | null;
+      out_event_id: string | null;
+    }>('SELECT * FROM eventhub.apply_refund_event($1, $2, $3, $4, $5, $6, $7)', [
+      provider,
+      e.eventId,
+      e.outcome,
+      e.reference,
+      e.providerRefundId,
+      e.amount,
+      e.occurredAt,
+    ]);
+    const r = rows[0]!;
+    if (!r.out_order_id || !r.out_organization_id || r.out_result === 'ignored') return;
+    await setTenantContext(client, r.out_organization_id);
+    await audit(
+      client,
+      r.out_organization_id,
+      SYSTEM,
+      `ticket_order.${r.out_result}`,
+      'ticket_order',
+      r.out_order_id,
+      correlationId,
+      {
+        eventId: r.out_event_id,
+        refundId: r.out_refund_id,
+        provider,
+        reported: e.outcome,
+        amountRupiah: e.amount,
+      },
+    );
+    if (r.out_result !== 'refund_succeeded') return;
+    await enqueueEvent(
+      client,
+      createDomainEvent({
+        eventType: ORDER_REFUNDED,
+        schemaVersion: 1,
+        actor: SYSTEM,
+        organizationId: r.out_organization_id,
+        aggregateType: 'ticket_order',
+        aggregateId: r.out_order_id,
+        correlationId,
+        payload: { orderId: r.out_order_id, refundId: r.out_refund_id },
+      }),
+    );
   });
 }
 
@@ -320,6 +429,7 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
               status: 200,
               body: {
                 paidCheckoutAvailable: paidCheckoutAvailable(settings),
+                refundsAvailable: refundsAvailable(settings),
                 account: a
                   ? {
                       provider: a.provider,
@@ -434,6 +544,7 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
                   status: 200,
                   body: {
                     paidCheckoutAvailable: true,
+                    refundsAvailable: refundsAvailable(settings),
                     account: {
                       provider: row.provider,
                       status: row.status,
@@ -798,6 +909,7 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
               created_at: Date;
               paid_at: Date | null;
               created_us: string;
+              refund: RefundDto | null;
               lines: Array<{
                 ticketTypeId: string;
                 name: string;
@@ -807,7 +919,13 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
             }>(
               `SELECT * FROM (
                SELECT o.id, o.reference, o.buyer_name, o.buyer_email,
-                      CASE WHEN o.status = 'awaiting_payment' AND o.expires_at <= now() THEN 'expired' ELSE o.status END AS status,
+                      CASE WHEN o.refunded_at IS NOT NULL THEN 'refunded'
+                           WHEN EXISTS (SELECT 1 FROM eventhub.ticket_refund p
+                                         WHERE p.order_id = o.id AND p.organization_id = o.organization_id
+                                           AND p.status = 'pending') THEN 'refund_pending'
+                           WHEN o.status = 'awaiting_payment' AND o.expires_at <= now() THEN 'expired'
+                           ELSE o.status END AS status,
+                      ${REFUND_JSON} AS refund,
                       o.amount_rupiah, o.platform_fee_rupiah, o.paid_amount_rupiah, o.paid_late, o.created_at, o.paid_at,
                       (extract(epoch from o.created_at) * 1000000)::bigint::text AS created_us,
                       (SELECT coalesce(jsonb_agg(jsonb_build_object('ticketTypeId', l.ticket_type_id, 'name', t.name,
@@ -851,6 +969,7 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
                   lines: r.lines.map((l) => ({ ...l, unitPriceRupiah: Number(l.unitPriceRupiah) })),
                   createdAt: r.created_at.toISOString(),
                   paidAt: r.paid_at?.toISOString() ?? null,
+                  refund: r.refund,
                 })),
                 nextCursor:
                   found.length > query.limit && last
@@ -860,6 +979,158 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
             };
           },
         );
+      },
+    }),
+
+    defineRoute({
+      method: 'POST',
+      path: '/v1/organizations/:organizationId/events/:eventId/orders/:orderId/refund',
+      operationId: 'refundTicketOrder',
+      summary:
+        'Refund a whole paid order (ADR-0083). Owners and billing admins only (billing.manage). Its tickets stop working at once; the seats go back on sale when the provider confirms. Asking again while a refund is under way or done returns that refund, and sends it if the provider never got it.',
+      tags: ['ticketing'],
+      requires: 'billing.manage',
+      idempotent: true,
+      schemas: { params: orderParams, response: { status: 200, schema: refundSchema } },
+      async handler({ principal, params, correlationId, idempotencyKey, idempotencyScope }) {
+        const gateway = settings.gateway;
+        const feeRule = settings.refundPlatformFee;
+        if (!gateway || !feeRule) {
+          throw new AppError('conflict', 'Refunds are not available on this EventHub yet.', {
+            details: { reason: 'refunds_unavailable' },
+          });
+        }
+        const inOrganization = <T>(
+          fn: (
+            client: PoolClient,
+            access: { organizationId: string; userId: string },
+          ) => Promise<T>,
+        ) => withOrganization(pool, principal, params.organizationId, 'billing.manage', fn);
+
+        // First the decision, on its own: from here the tickets admit nobody, whatever happens to
+        // the provider call. Its key makes a repeated request find the same refund.
+        const decided = await inOrganization((client, access) =>
+          runIdempotentCommand(
+            client,
+            { actorId: principal.userId, scope: idempotencyScope, key: idempotencyKey!, body: {} },
+            async () => {
+              const { rows } = await client.query<{
+                out_outcome: string;
+                out_refund_id: string | null;
+              }>('SELECT * FROM eventhub.request_order_refund($1, $2, $3, $4, $5)', [
+                params.eventId,
+                params.orderId,
+                access.userId,
+                gateway.name,
+                feeRule === 'return',
+              ]);
+              const r = rows[0]!;
+              if (r.out_outcome === 'not_found') throw notFound('Order');
+              if (r.out_outcome === 'not_paid') {
+                throw new AppError('conflict', 'Only a paid order can be refunded.', {
+                  details: { reason: 'order_not_paid' },
+                });
+              }
+              if (!r.out_refund_id) {
+                throw new AppError(
+                  'conflict',
+                  'This order was paid through another payment provider. Refund it there.',
+                  { details: { reason: 'other_provider' } },
+                );
+              }
+              if (r.out_outcome === 'requested') {
+                await audit(
+                  client,
+                  access.organizationId,
+                  { type: 'user', id: access.userId },
+                  'ticket_order.refund_requested',
+                  'ticket_order',
+                  params.orderId,
+                  correlationId,
+                  { eventId: params.eventId, refundId: r.out_refund_id, platformFee: feeRule },
+                );
+              }
+              return { status: 200, body: { refundId: r.out_refund_id } };
+            },
+          ),
+        );
+        const { refundId } = decided.body as { refundId: string };
+
+        const unsent = await inOrganization(async (client, access) => {
+          const { rows } = await client.query<{
+            reference: string;
+            amount_rupiah: string;
+            platform_fee_returned_rupiah: string;
+            provider_checkout_id: string;
+            provider_account_id: string;
+          }>(
+            `SELECT f.reference, f.amount_rupiah, f.platform_fee_returned_rupiah,
+                    o.provider_checkout_id, s.provider_account_id
+               FROM eventhub.ticket_refund f
+               JOIN eventhub.ticket_order o ON o.id = f.order_id AND o.organization_id = f.organization_id
+               JOIN eventhub.seller_account s ON s.organization_id = f.organization_id
+              WHERE f.organization_id = $1 AND f.id = $2
+                AND f.status = 'pending' AND f.provider_refund_id IS NULL`,
+            [access.organizationId, refundId],
+          );
+          return rows[0] ?? null;
+        });
+        if (unsent) {
+          // Outside any transaction. The reference makes it safe to send again after an unknown
+          // outcome: the provider refunds once.
+          let sent: { providerRefundId: string } | RefundRefused;
+          try {
+            sent = await gateway.createRefund({
+              reference: unsent.reference,
+              sellerAccountId: unsent.provider_account_id,
+              providerCheckoutId: unsent.provider_checkout_id,
+              amount: Number(unsent.amount_rupiah),
+              platformFeeReturned: Number(unsent.platform_fee_returned_rupiah),
+            });
+          } catch (error) {
+            if (error instanceof InvalidPaymentRequest) throw error; // a bug: surfaces as 500
+            if (!(error instanceof RefundRefused)) {
+              throw new AppError(
+                'service_unavailable',
+                'The payment provider did not answer, so the refund is not confirmed yet. The tickets are on hold. Try again in a moment; the buyer is never refunded twice.',
+                { details: { reason: 'payment_provider_unavailable' } },
+              );
+            }
+            sent = error;
+          }
+          await inOrganization(async (client, access) => {
+            if (!(sent instanceof RefundRefused)) {
+              await client.query('SELECT eventhub.record_refund_sent($1, $2)', [
+                refundId,
+                sent.providerRefundId,
+              ]);
+              return;
+            }
+            const { rows } = await client.query<{ result: string }>(
+              'SELECT eventhub.refuse_order_refund($1, $2) AS result',
+              [refundId, sent.reason],
+            );
+            if (rows[0]!.result !== 'refund_failed') return;
+            await audit(
+              client,
+              access.organizationId,
+              SYSTEM,
+              'ticket_order.refund_failed',
+              'ticket_order',
+              params.orderId,
+              correlationId,
+              { eventId: params.eventId, refundId, provider: gateway.name, reason: sent.reason },
+            );
+          });
+        }
+        return inOrganization(async (client, access) => {
+          const { rows } = await client.query<{ refund: RefundDto }>(
+            `SELECT ${REFUND_JSON} AS refund FROM eventhub.ticket_order o
+              WHERE o.organization_id = $1 AND o.id = $2`,
+            [access.organizationId, params.orderId],
+          );
+          return { status: 200, body: rows[0]!.refund };
+        });
       },
     }),
 
@@ -1090,7 +1361,7 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
       async handler({ params }) {
         const { rows } = await withTransaction(pool, {}, (client) =>
           client.query<{
-            out_status: 'awaiting_payment' | 'paid' | 'expired' | 'failed';
+            out_status: 'awaiting_payment' | 'paid' | 'expired' | 'failed' | 'refunded';
             out_amount: string;
             out_ticket_count: number;
             out_event_name: string;
@@ -1120,7 +1391,7 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
       path: '/v1/webhooks/payments',
       operationId: 'receivePaymentWebhook',
       summary:
-        "The payment provider's signed webhook: paid, expired or failed. 204 when applied or ignored; 401 for a bad or stale signature. Off (404) without a gateway.",
+        "The payment provider's signed webhook: a payment paid, expired or failed, or a refund made or failed (ADR-0083). 204 when applied or ignored; 401 for a bad or stale signature. Off (404) without a gateway.",
       tags: ['webhooks'],
       idempotent: false,
       idempotencyExempt:
@@ -1146,7 +1417,11 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
           throw error;
         }
         if (!event) return { status: 204, body: null };
-        const e = event;
+        if (event.outcome === 'refund_succeeded' || event.outcome === 'refund_failed') {
+          await applyRefundEvent(pool, gateway.name, event, correlationId);
+          return { status: 204, body: null };
+        }
+        const e = event as PaymentEvent;
         await withTransaction(pool, {}, async (client) => {
           const { rows } = await client.query<{
             out_result: string;

@@ -3,9 +3,12 @@ import { describe, expect, it } from 'vitest';
 import { WebhookRejected } from '../ports.ts';
 import {
   InvalidPaymentRequest,
+  RefundRefused,
   type CheckoutRequest,
   type PaymentGateway,
   type PaymentOutcome,
+  type RefundOutcome,
+  type RefundRequest,
 } from '../payments.ts';
 
 export interface PaymentGatewayHarness {
@@ -16,6 +19,12 @@ export interface PaymentGatewayHarness {
   webhookFor(
     reference: string,
     outcome: PaymentOutcome | 'other',
+    sentAt: Date,
+  ): Promise<{ body: string; headers: Record<string, string> }>;
+  /** As webhookFor, for a refund made with this reference. */
+  refundWebhookFor(
+    reference: string,
+    outcome: RefundOutcome,
     sentAt: Date,
   ): Promise<{ body: string; headers: Record<string, string> }>;
   /** The same body signed with a different secret. */
@@ -116,6 +125,71 @@ export function paymentGatewayContract(
         });
         expect(e!.eventId).toMatch(/\S/);
         expect(e!.occurredAt).toBeInstanceOf(Date);
+      }
+    });
+
+    /** A checkout the provider says was paid, and a refund request for all of it. */
+    const paidOrder = async (h: PaymentGatewayHarness) => {
+      const r = request(h);
+      const c = await h.gateway.createCheckout(r);
+      await h.webhookFor(r.reference, 'paid', now);
+      return {
+        reference: `refund-${randomUUID()}`,
+        sellerAccountId: h.sellerAccountId,
+        providerCheckoutId: c.providerCheckoutId,
+        amount: r.amount,
+        platformFeeReturned: r.platformFee,
+      } satisfies RefundRequest;
+    };
+
+    it('refunds once per reference, and refuses a changed one (ADR-0083)', async () => {
+      const h = await makeHarness();
+      const r = await paidOrder(h);
+      const a = await h.gateway.createRefund(r);
+      expect(a.providerRefundId).toMatch(/\S/);
+      expect((await h.gateway.createRefund(r)).providerRefundId).toBe(a.providerRefundId);
+      await expect(h.gateway.createRefund({ ...r, amount: r.amount - 1 })).rejects.toThrow(
+        InvalidPaymentRequest,
+      );
+    });
+
+    it('refuses wrong refund requests, and says when the provider will not refund', async () => {
+      const h = await makeHarness();
+      const r = await paidOrder(h);
+      const bad: Partial<RefundRequest>[] = [
+        { reference: 'Short' },
+        { providerCheckoutId: '' },
+        { amount: 0 },
+        { amount: 1.5 },
+        { platformFeeReturned: -1 },
+        { platformFeeReturned: r.amount + 1 },
+      ];
+      for (const over of bad) {
+        await expect(
+          h.gateway.createRefund({ ...r, ...over }),
+          JSON.stringify(over),
+        ).rejects.toThrow(InvalidPaymentRequest);
+      }
+      await expect(
+        h.gateway.createRefund({ ...r, providerCheckoutId: 'no-such-checkout' }),
+      ).rejects.toThrow(RefundRefused);
+    });
+
+    it('maps refund outcomes with our reference and the amount', async () => {
+      const h = await makeHarness();
+      for (const outcome of ['refund_succeeded', 'refund_failed'] as const) {
+        const r = await paidOrder(h);
+        const { providerRefundId } = await h.gateway.createRefund(r);
+        const d = await h.refundWebhookFor(r.reference, outcome, now);
+        expect(h.gateway.parseWebhook(d.body, d.headers, now)).toMatchObject({
+          outcome,
+          reference: r.reference,
+          providerRefundId,
+          amount: r.amount,
+        });
+        expect(rejection(() => h.gateway.parseWebhook(d.body, h.forge(d.body, now), now))).toBe(
+          'signature',
+        );
       }
     });
 

@@ -371,7 +371,9 @@ export default async function RegistrationsPage({
                         {/* ADR-0082: a paid buyer, and how many of their tickets were used. */}
                         {r.tickets ? (
                           <span className="text-secondary">
-                            {r.tickets.total} paid {r.tickets.total === 1 ? 'ticket' : 'tickets'}
+                            {r.tickets.total === 0
+                              ? 'Tickets refunded'
+                              : `${r.tickets.total} paid ${r.tickets.total === 1 ? 'ticket' : 'tickets'}`}
                             {r.tickets.checkedIn > 0 ? `, ${r.tickets.checkedIn} used` : ''}
                           </span>
                         ) : null}

@@ -685,6 +685,7 @@ describe('loadApiConfig: paid checkout (ADR-0081)', () => {
     expect(loadApiConfig(local).payments).toEqual({
       gateway: null,
       platformFee: null,
+      refundPlatformFee: null,
       publicSiteUrl: null,
     });
   });
@@ -709,6 +710,17 @@ describe('loadApiConfig: paid checkout (ADR-0081)', () => {
         bad,
       ).toEqual(['PLATFORM_FEE_BASIS_POINTS']);
     }
+  });
+
+  it('takes the refund rule only from configuration (ADR-0083)', () => {
+    for (const rule of ['return', 'keep']) {
+      expect(
+        loadApiConfig({ ...local, REFUND_PLATFORM_FEE: rule }).payments.refundPlatformFee,
+      ).toBe(rule);
+    }
+    expect(
+      captureError(() => loadApiConfig({ ...local, REFUND_PLATFORM_FEE: 'yes' })).keys,
+    ).toEqual(['REFUND_PLATFORM_FEE']);
   });
 
   it('allows the in-memory gateway locally only, with its test key', () => {
