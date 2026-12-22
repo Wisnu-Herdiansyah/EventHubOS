@@ -21,5 +21,5 @@ export function rupiah(amount: number): string {
     minimumFractionDigits: 0,
   })
     .format(amount)
-    .replace(/ /g, ' ');
+    .replace(/\u00a0/g, ' ');
 }

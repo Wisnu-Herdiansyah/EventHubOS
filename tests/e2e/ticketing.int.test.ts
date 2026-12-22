@@ -671,7 +671,7 @@ describe('ticket types and orders', () => {
     }
     const viewer = await call({ method: 'GET', url: e.orders, headers: auth(e.members.viewer!) });
     expect(viewer.statusCode).toBe(403);
-    const all = await list(e, e.members.registration_manager!);
+    const all = await list(e, e.members.registration_manager);
     expect(all.data).toHaveLength(5);
 
     const pages: Order[][] = [];
