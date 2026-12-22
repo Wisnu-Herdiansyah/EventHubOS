@@ -1,0 +1,1183 @@
+import { z } from 'zod';
+import {
+  AppError,
+  InvalidPaymentRequest,
+  WebhookRejected,
+  notFound,
+  type Actor,
+  type PaymentGateway,
+} from '@eventhub/kernel';
+import {
+  setTenantContext,
+  withTransaction,
+  writeAudit,
+  type Pool,
+  type PoolClient,
+} from '@eventhub/db';
+import { runIdempotentCommand } from '../../http/idempotent-command.ts';
+import { definePublicRoute, defineRoute, type AnyRoute } from '../../http/route.ts';
+import { uuid } from '../../http/schemas.ts';
+import { decodeCursor, encodeCursor, slugSchema } from '../event/routes.ts';
+import { emailSchema } from '../identity/password.ts';
+import { withOrganization } from '../tenancy/access.ts';
+
+/**
+ * Paid tickets (ADR-0081, building on ADR-0070). Organizers define ticket types; buyers order on
+ * the public page and pay on the provider's page; the provider's signed webhook settles the
+ * order. Every provider call goes through the PaymentGateway port.
+ *
+ * Paid checkout is on only when a gateway, the platform fee and the public site address are all
+ * configured. The fee rate comes from configuration only: there is no number for it in code.
+ * Buyer names and addresses are personal data: never in audit records, outbox payloads or logs.
+ */
+export interface TicketingSettings {
+  gateway: PaymentGateway | null;
+  platformFee: { basisPoints: number; flatRupiahPerTicket: number } | null;
+  /** Public event site address with a {handle} placeholder. */
+  publicSiteUrl: string | null;
+}
+
+/** ADR-0081: an unpaid order holds its seats this long, plus the grace below. */
+export const HOLD_MINUTES = 15;
+/** Seats stay held this long past the checkout's expiry, for a payment already on its way. */
+export const HOLD_GRACE_MINUTES = 5;
+export const MAX_TICKETS_PER_ORDER = 10;
+export const MAX_TICKET_TYPES = 20;
+const ORDER_PAGE_DEFAULT = 50;
+const ORDER_PAGE_MAX = 200;
+const CURSOR_RE = /^[A-Za-z0-9_-]{1,200}$/;
+const PUBLIC_ORDER_LIMIT = { max: 10, timeWindow: '1 minute' };
+const MAX_WEBHOOK_BODY = 64 * 1024;
+const SYSTEM: Actor = { type: 'system', id: null };
+
+const handle = z.string().regex(/^[a-z0-9]([a-z0-9-]{1,38}[a-z0-9])$/);
+const personName = z
+  .string()
+  .trim()
+  .min(1, 'Enter your name.')
+  .max(120)
+  // eslint-disable-next-line no-control-regex
+  .regex(/^[^\u0000-\u001f\u007f]*$/, 'Use plain text.');
+const ticketName = z
+  .string()
+  .trim()
+  .min(1)
+  .max(80)
+  // eslint-disable-next-line no-control-regex
+  .regex(/^[^\u0000-\u001f\u007f]*$/, 'Use plain text.');
+const rupiah = z.number().int().min(1).max(1_000_000_000);
+const quantity = z.number().int().min(1).max(100_000);
+const orderReference = z.string().regex(/^ord-[0-9a-f]{32}$/);
+
+const eventParams = z.object({ organizationId: uuid, eventId: uuid }).strict();
+const typeParams = z.object({ organizationId: uuid, eventId: uuid, ticketTypeId: uuid }).strict();
+
+const sellerAccountSchema = z
+  .object({
+    /** Whether this deployment can take payments at all (gateway, fee and site configured). */
+    paidCheckoutAvailable: z.boolean(),
+    account: z
+      .object({
+        provider: z.string(),
+        status: z.enum(['pending', 'active']),
+        createdAt: z.string(),
+      })
+      .nullable(),
+  })
+  .meta({ id: 'SellerAccountState' });
+
+const ticketTypeSchema = z
+  .object({
+    id: z.string(),
+    eventId: z.string(),
+    name: z.string(),
+    priceRupiah: z.number().int(),
+    quantity: z.number().int(),
+    /** Paid, or held by an order awaiting payment. */
+    taken: z.number().int(),
+    position: z.number().int(),
+    archived: z.boolean(),
+    version: z.number().int(),
+    createdAt: z.string(),
+    updatedAt: z.string(),
+  })
+  .meta({ id: 'TicketType' });
+
+const ORDER_STATUSES = ['awaiting_payment', 'paid', 'expired', 'failed', 'needs_review'] as const;
+const orderSchema = z
+  .object({
+    id: z.string(),
+    reference: z.string(),
+    buyerName: z.string(),
+    buyerEmail: z.string(),
+    /** awaiting_payment past its checkout's expiry reads as expired. */
+    status: z.enum(ORDER_STATUSES),
+    amountRupiah: z.number().int(),
+    platformFeeRupiah: z.number().int(),
+    paidAmountRupiah: z.number().int().nullable(),
+    paidLate: z.boolean(),
+    lines: z.array(
+      z.object({
+        ticketTypeId: z.string(),
+        name: z.string(),
+        quantity: z.number().int(),
+        unitPriceRupiah: z.number().int(),
+      }),
+    ),
+    createdAt: z.string(),
+    paidAt: z.string().nullable(),
+  })
+  .meta({ id: 'TicketOrder' });
+
+const offerSchema = z
+  .object({
+    selling: z.boolean(),
+    ticketTypes: z.array(
+      z.object({
+        id: z.string(),
+        name: z.string(),
+        priceRupiah: z.number().int(),
+        available: z.number().int(),
+      }),
+    ),
+  })
+  .meta({ id: 'PublicTicketOffer' });
+
+const orderBody = z
+  .object({
+    /** Made once per checkout form: sending it again finds the same order (no second hold). */
+    checkoutKey: uuid,
+    name: personName,
+    email: emailSchema,
+    privacyConsent: z.literal(true, 'Agree to the privacy policy to buy tickets.'),
+    /** Honeypot: hidden from people, filled in by naive bots. Must be empty. */
+    website: z.string().max(200).optional(),
+    lines: z
+      .array(z.object({ ticketTypeId: uuid, quantity: z.number().int().min(1).max(10) }).strict())
+      .min(1)
+      .max(MAX_TICKETS_PER_ORDER)
+      .refine((l) => new Set(l.map((x) => x.ticketTypeId)).size === l.length, {
+        message: 'List each ticket type once.',
+      })
+      .refine((l) => l.reduce((n, x) => n + x.quantity, 0) <= MAX_TICKETS_PER_ORDER, {
+        message: `At most ${MAX_TICKETS_PER_ORDER} tickets in one order.`,
+      }),
+  })
+  .strict()
+  .meta({ id: 'PublicTicketOrderRequest' });
+
+const createdOrderSchema = z
+  .object({
+    reference: z.string(),
+    paymentUrl: z.string(),
+    amountRupiah: z.number().int(),
+    expiresAt: z.string(),
+  })
+  .meta({ id: 'PublicTicketOrderCreated' });
+
+const orderStatusSchema = z
+  .object({
+    status: z.enum(['awaiting_payment', 'paid', 'expired', 'failed']),
+    amountRupiah: z.number().int(),
+    ticketCount: z.number().int(),
+    eventName: z.string(),
+    /** Only while it can still be paid. */
+    paymentUrl: z.string().nullable(),
+    expiresAt: z.string(),
+  })
+  .meta({ id: 'PublicTicketOrderStatus' });
+
+interface TicketTypeRow {
+  id: string;
+  event_id: string;
+  name: string;
+  price_rupiah: string;
+  quantity: number;
+  taken: string;
+  position: number;
+  archived_at: Date | null;
+  version: number;
+  created_at: Date;
+  updated_at: Date;
+}
+
+const TYPE_COLUMNS = `t.id, t.event_id, t.name, t.price_rupiah, t.quantity, t.position,
+  t.archived_at, t.version, t.created_at, t.updated_at,
+  (SELECT coalesce(sum(l.quantity), 0) FROM eventhub.ticket_order_line l
+     JOIN eventhub.ticket_order o ON o.id = l.order_id AND o.organization_id = l.organization_id
+    WHERE l.ticket_type_id = t.id
+      AND (o.status IN ('paid', 'needs_review')
+           OR (o.status = 'awaiting_payment' AND o.hold_until > now()))) AS taken`;
+
+const typeDto = (r: TicketTypeRow) => ({
+  id: r.id,
+  eventId: r.event_id,
+  name: r.name,
+  priceRupiah: Number(r.price_rupiah),
+  quantity: r.quantity,
+  taken: Number(r.taken),
+  position: r.position,
+  archived: r.archived_at !== null,
+  version: r.version,
+  createdAt: r.created_at.toISOString(),
+  updatedAt: r.updated_at.toISOString(),
+});
+
+/** Whether this deployment can take payments: gateway, fee and site address all configured. */
+export function paidCheckoutAvailable(s: TicketingSettings): boolean {
+  return s.gateway !== null && s.platformFee !== null && s.publicSiteUrl !== null;
+}
+
+/** The buyer's way back from the payment page: the order's status page on the public site. */
+export function orderReturnUrl(
+  siteTemplate: string,
+  siteHandle: string,
+  reference: string,
+): string {
+  return `${siteTemplate.replace('{handle}', siteHandle)}/orders/${reference}`;
+}
+
+async function audit(
+  client: PoolClient,
+  organizationId: string,
+  actor: Actor,
+  action: string,
+  targetType: string,
+  targetId: string,
+  correlationId: string,
+  metadata: Record<string, unknown>,
+): Promise<void> {
+  await writeAudit(client, {
+    organizationId,
+    actor,
+    action,
+    targetType,
+    targetId,
+    correlationId,
+    metadata,
+  });
+}
+
+async function lockType(
+  client: PoolClient,
+  organizationId: string,
+  eventId: string,
+  ticketTypeId: string,
+): Promise<TicketTypeRow> {
+  // Event first, then the type: the lock order of every path that changes seats.
+  const ev = await client.query(
+    'SELECT 1 FROM eventhub.event WHERE organization_id = $1 AND id = $2 FOR UPDATE',
+    [organizationId, eventId],
+  );
+  if (ev.rowCount === 0) throw notFound('Event');
+  const { rows } = await client.query<TicketTypeRow>(
+    `SELECT ${TYPE_COLUMNS} FROM eventhub.ticket_type t
+      WHERE t.organization_id = $1 AND t.event_id = $2 AND t.id = $3 FOR UPDATE OF t`,
+    [organizationId, eventId, ticketTypeId],
+  );
+  if (!rows[0]) throw notFound('Ticket type');
+  return rows[0];
+}
+
+export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRoute[] {
+  return [
+    // ── Seller account ────────────────────────────────────────────────────────────────────────
+    defineRoute({
+      method: 'GET',
+      path: '/v1/organizations/:organizationId/payments/seller-account',
+      operationId: 'getSellerAccount',
+      summary:
+        'Whether this organization can sell tickets: its seller account with the payment provider, if any, and whether this deployment takes payments at all (ADR-0081).',
+      tags: ['ticketing'],
+      requires: 'event.read',
+      idempotent: false,
+      schemas: {
+        params: z.object({ organizationId: uuid }).strict(),
+        response: { status: 200, schema: sellerAccountSchema },
+      },
+      async handler({ principal, params }) {
+        return withOrganization(
+          pool,
+          principal,
+          params.organizationId,
+          'event.read',
+          async (client, access) => {
+            const { rows } = await client.query<{
+              provider: string;
+              status: 'pending' | 'active';
+              created_at: Date;
+            }>(
+              'SELECT provider, status, created_at FROM eventhub.seller_account WHERE organization_id = $1',
+              [access.organizationId],
+            );
+            const a = rows[0];
+            return {
+              status: 200,
+              body: {
+                paidCheckoutAvailable: paidCheckoutAvailable(settings),
+                account: a
+                  ? {
+                      provider: a.provider,
+                      status: a.status,
+                      createdAt: a.created_at.toISOString(),
+                    }
+                  : null,
+              },
+            };
+          },
+        );
+      },
+    }),
+
+    defineRoute({
+      method: 'POST',
+      path: '/v1/organizations/:organizationId/payments/seller-account',
+      operationId: 'createSellerAccount',
+      summary:
+        'Turn on ticket sales: creates the organization’s seller account with the payment provider (ADR-0081). Owners and billing admins only (billing.manage). 409 when paid checkout is not configured here; an existing account is returned as it is.',
+      tags: ['ticketing'],
+      requires: 'billing.manage',
+      idempotent: true,
+      schemas: {
+        params: z.object({ organizationId: uuid }).strict(),
+        response: { status: 200, schema: sellerAccountSchema },
+      },
+      async handler({ principal, params, correlationId, idempotencyKey, idempotencyScope }) {
+        const gateway = settings.gateway;
+        if (!gateway || !paidCheckoutAvailable(settings)) {
+          throw new AppError('conflict', 'Ticket sales are not available on this EventHub yet.', {
+            details: { reason: 'paid_checkout_unavailable' },
+          });
+        }
+        // Who asks, and for which organization, is checked before the provider is called.
+        const request = await withOrganization(
+          pool,
+          principal,
+          params.organizationId,
+          'billing.manage',
+          async (client, access) => {
+            const { rows } = await client.query<{ display_name: string; email: string }>(
+              `SELECT o.display_name, u.email
+                 FROM eventhub.organization o, eventhub.app_user u
+                WHERE o.id = $1 AND u.id = $2`,
+              [access.organizationId, access.userId],
+            );
+            return { organizationId: access.organizationId, ...rows[0]! };
+          },
+        );
+        // The provider call is outside any transaction; it is idempotent per organization, so a
+        // retry after a failure below finds the same account.
+        const account = await gateway.createSellerAccount({
+          organizationId: request.organizationId,
+          businessName: request.display_name,
+          email: request.email,
+        });
+        return withOrganization(
+          pool,
+          principal,
+          params.organizationId,
+          'billing.manage',
+          (client, access) =>
+            runIdempotentCommand(
+              client,
+              {
+                actorId: principal.userId,
+                scope: idempotencyScope,
+                key: idempotencyKey!,
+                body: {},
+              },
+              async () => {
+                const { rows } = await client.query<{
+                  provider: string;
+                  status: 'pending' | 'active';
+                  created_at: Date;
+                  inserted: boolean;
+                }>(
+                  `INSERT INTO eventhub.seller_account (organization_id, provider, provider_account_id, status)
+                 VALUES ($1, $2, $3, $4)
+                 ON CONFLICT (organization_id) DO UPDATE SET status = EXCLUDED.status, updated_at = now()
+                   WHERE eventhub.seller_account.provider_account_id = EXCLUDED.provider_account_id
+                 RETURNING provider, status, created_at, (xmax = 0) AS inserted`,
+                  [access.organizationId, gateway.name, account.providerAccountId, account.status],
+                );
+                let row = rows[0];
+                if (!row) {
+                  // A different account is already recorded: keep it, as it is.
+                  const existing = await client.query<{
+                    provider: string;
+                    status: 'pending' | 'active';
+                    created_at: Date;
+                  }>(
+                    'SELECT provider, status, created_at FROM eventhub.seller_account WHERE organization_id = $1',
+                    [access.organizationId],
+                  );
+                  row = { ...existing.rows[0]!, inserted: false };
+                }
+                if (row.inserted) {
+                  await audit(
+                    client,
+                    access.organizationId,
+                    { type: 'user', id: access.userId },
+                    'seller_account.created',
+                    'organization',
+                    access.organizationId,
+                    correlationId,
+                    { provider: row.provider, status: row.status },
+                  );
+                }
+                return {
+                  status: 200,
+                  body: {
+                    paidCheckoutAvailable: true,
+                    account: {
+                      provider: row.provider,
+                      status: row.status,
+                      createdAt: row.created_at.toISOString(),
+                    },
+                  },
+                };
+              },
+            ),
+        );
+      },
+    }),
+
+    // ── Ticket types ──────────────────────────────────────────────────────────────────────────
+    defineRoute({
+      method: 'GET',
+      path: '/v1/organizations/:organizationId/events/:eventId/ticket-types',
+      operationId: 'listTicketTypes',
+      summary: 'An event’s ticket types, archived ones last, with how many are paid or held.',
+      tags: ['ticketing'],
+      requires: 'event.read',
+      idempotent: false,
+      schemas: {
+        params: eventParams,
+        response: {
+          status: 200,
+          schema: z.object({ data: z.array(ticketTypeSchema) }).meta({ id: 'TicketTypeList' }),
+        },
+      },
+      async handler({ principal, params }) {
+        return withOrganization(
+          pool,
+          principal,
+          params.organizationId,
+          'event.read',
+          async (client, access) => {
+            const ev = await client.query(
+              'SELECT 1 FROM eventhub.event WHERE organization_id = $1 AND id = $2',
+              [access.organizationId, params.eventId],
+            );
+            if (ev.rowCount === 0) throw notFound('Event');
+            const { rows } = await client.query<TicketTypeRow>(
+              `SELECT ${TYPE_COLUMNS} FROM eventhub.ticket_type t
+              WHERE t.organization_id = $1 AND t.event_id = $2
+              ORDER BY t.archived_at IS NOT NULL, t.position, t.created_at, t.id`,
+              [access.organizationId, params.eventId],
+            );
+            return { status: 200, body: { data: rows.map(typeDto) } };
+          },
+        );
+      },
+    }),
+
+    defineRoute({
+      method: 'POST',
+      path: '/v1/organizations/:organizationId/events/:eventId/ticket-types',
+      operationId: 'createTicketType',
+      summary: `Add a ticket type: a name, a price in whole rupiah and how many there are. At most ${MAX_TICKET_TYPES} per event.`,
+      tags: ['ticketing'],
+      requires: 'event.update',
+      idempotent: true,
+      schemas: {
+        params: eventParams,
+        body: z
+          .object({
+            name: ticketName,
+            priceRupiah: rupiah,
+            quantity,
+            position: z.number().int().min(0).max(999).optional(),
+          })
+          .strict()
+          .meta({ id: 'CreateTicketTypeRequest' }),
+        response: { status: 201, schema: ticketTypeSchema },
+      },
+      async handler({ principal, params, body, correlationId, idempotencyKey, idempotencyScope }) {
+        return withOrganization(
+          pool,
+          principal,
+          params.organizationId,
+          'event.update',
+          (client, access) =>
+            runIdempotentCommand(
+              client,
+              { actorId: principal.userId, scope: idempotencyScope, key: idempotencyKey!, body },
+              async () => {
+                const ev = await client.query(
+                  'SELECT 1 FROM eventhub.event WHERE organization_id = $1 AND id = $2 FOR UPDATE',
+                  [access.organizationId, params.eventId],
+                );
+                if (ev.rowCount === 0) throw notFound('Event');
+                const count = await client.query<{ n: string }>(
+                  'SELECT count(*) AS n FROM eventhub.ticket_type WHERE organization_id = $1 AND event_id = $2 AND archived_at IS NULL',
+                  [access.organizationId, params.eventId],
+                );
+                if (Number(count.rows[0]!.n) >= MAX_TICKET_TYPES) {
+                  throw new AppError(
+                    'conflict',
+                    `An event can have at most ${MAX_TICKET_TYPES} ticket types on sale.`,
+                    {
+                      details: { reason: 'too_many_ticket_types' },
+                    },
+                  );
+                }
+                const ins = await client.query<{ id: string }>(
+                  `INSERT INTO eventhub.ticket_type (organization_id, event_id, name, price_rupiah, quantity, position)
+                 VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+                  [
+                    access.organizationId,
+                    params.eventId,
+                    body.name,
+                    body.priceRupiah,
+                    body.quantity,
+                    body.position ?? 0,
+                  ],
+                );
+                const id = ins.rows[0]!.id;
+                const { rows } = await client.query<TicketTypeRow>(
+                  `SELECT ${TYPE_COLUMNS} FROM eventhub.ticket_type t WHERE t.id = $1`,
+                  [id],
+                );
+                await audit(
+                  client,
+                  access.organizationId,
+                  { type: 'user', id: access.userId },
+                  'ticket_type.created',
+                  'ticket_type',
+                  id,
+                  correlationId,
+                  {
+                    eventId: params.eventId,
+                    priceRupiah: body.priceRupiah,
+                    quantity: body.quantity,
+                  },
+                );
+                return { status: 201, body: typeDto(rows[0]!) };
+              },
+            ),
+        );
+      },
+    }),
+
+    defineRoute({
+      method: 'PATCH',
+      path: '/v1/organizations/:organizationId/events/:eventId/ticket-types/:ticketTypeId',
+      operationId: 'updateTicketType',
+      summary:
+        'Change a ticket type’s name, price, quantity or position. A new price applies to new orders only; the quantity cannot go below what is paid or held. 409 version_conflict when it changed since it was loaded.',
+      tags: ['ticketing'],
+      requires: 'event.update',
+      idempotent: true,
+      schemas: {
+        params: typeParams,
+        body: z
+          .object({
+            expectedVersion: z.number().int().min(1),
+            name: ticketName.optional(),
+            priceRupiah: rupiah.optional(),
+            quantity: quantity.optional(),
+            position: z.number().int().min(0).max(999).optional(),
+          })
+          .strict()
+          .refine((b) => Object.keys(b).some((k) => k !== 'expectedVersion'), {
+            message: 'Nothing to change.',
+          })
+          .meta({ id: 'UpdateTicketTypeRequest' }),
+        response: { status: 200, schema: ticketTypeSchema },
+      },
+      async handler({ principal, params, body, correlationId, idempotencyKey, idempotencyScope }) {
+        return withOrganization(
+          pool,
+          principal,
+          params.organizationId,
+          'event.update',
+          (client, access) =>
+            runIdempotentCommand(
+              client,
+              { actorId: principal.userId, scope: idempotencyScope, key: idempotencyKey!, body },
+              async () => {
+                const current = await lockType(
+                  client,
+                  access.organizationId,
+                  params.eventId,
+                  params.ticketTypeId,
+                );
+                if (current.version !== body.expectedVersion) {
+                  throw new AppError(
+                    'conflict',
+                    `The ticket type changed since you loaded it (now version ${current.version}). Reload and retry.`,
+                    {
+                      details: { reason: 'version_conflict' },
+                    },
+                  );
+                }
+                if (current.archived_at) {
+                  throw new AppError('conflict', 'This ticket type is archived.', {
+                    details: { reason: 'ticket_type_archived' },
+                  });
+                }
+                if (body.quantity !== undefined && body.quantity < Number(current.taken)) {
+                  throw new AppError(
+                    'conflict',
+                    `${current.taken} of these are paid or held: the quantity cannot be lower.`,
+                    {
+                      details: { reason: 'quantity_below_taken' },
+                    },
+                  );
+                }
+                await client.query(
+                  `UPDATE eventhub.ticket_type
+                    SET name = coalesce($2, name), price_rupiah = coalesce($3, price_rupiah),
+                        quantity = coalesce($4, quantity), position = coalesce($5, position),
+                        version = version + 1, updated_at = now()
+                  WHERE id = $1`,
+                  [
+                    params.ticketTypeId,
+                    body.name ?? null,
+                    body.priceRupiah ?? null,
+                    body.quantity ?? null,
+                    body.position ?? null,
+                  ],
+                );
+                const { rows } = await client.query<TicketTypeRow>(
+                  `SELECT ${TYPE_COLUMNS} FROM eventhub.ticket_type t WHERE t.id = $1`,
+                  [params.ticketTypeId],
+                );
+                const changed = Object.keys(body)
+                  .filter((k) => k !== 'expectedVersion')
+                  .sort();
+                await audit(
+                  client,
+                  access.organizationId,
+                  { type: 'user', id: access.userId },
+                  'ticket_type.updated',
+                  'ticket_type',
+                  params.ticketTypeId,
+                  correlationId,
+                  {
+                    eventId: params.eventId,
+                    changed,
+                    ...(body.priceRupiah !== undefined ? { priceRupiah: body.priceRupiah } : {}),
+                    ...(body.quantity !== undefined ? { quantity: body.quantity } : {}),
+                  },
+                );
+                return { status: 200, body: typeDto(rows[0]!) };
+              },
+            ),
+        );
+      },
+    }),
+
+    defineRoute({
+      method: 'POST',
+      path: '/v1/organizations/:organizationId/events/:eventId/ticket-types/:ticketTypeId/archive',
+      operationId: 'archiveTicketType',
+      summary: 'Stop selling a ticket type. Orders already made are kept; it is no longer offered.',
+      tags: ['ticketing'],
+      requires: 'event.update',
+      idempotent: true,
+      schemas: { params: typeParams, response: { status: 200, schema: ticketTypeSchema } },
+      async handler({ principal, params, correlationId, idempotencyKey, idempotencyScope }) {
+        return withOrganization(
+          pool,
+          principal,
+          params.organizationId,
+          'event.update',
+          (client, access) =>
+            runIdempotentCommand(
+              client,
+              {
+                actorId: principal.userId,
+                scope: idempotencyScope,
+                key: idempotencyKey!,
+                body: {},
+              },
+              async () => {
+                const current = await lockType(
+                  client,
+                  access.organizationId,
+                  params.eventId,
+                  params.ticketTypeId,
+                );
+                if (current.archived_at) {
+                  throw new AppError('conflict', 'This ticket type is already archived.', {
+                    details: { reason: 'ticket_type_archived' },
+                  });
+                }
+                await client.query(
+                  'UPDATE eventhub.ticket_type SET archived_at = now(), version = version + 1, updated_at = now() WHERE id = $1',
+                  [params.ticketTypeId],
+                );
+                const { rows } = await client.query<TicketTypeRow>(
+                  `SELECT ${TYPE_COLUMNS} FROM eventhub.ticket_type t WHERE t.id = $1`,
+                  [params.ticketTypeId],
+                );
+                await audit(
+                  client,
+                  access.organizationId,
+                  { type: 'user', id: access.userId },
+                  'ticket_type.archived',
+                  'ticket_type',
+                  params.ticketTypeId,
+                  correlationId,
+                  { eventId: params.eventId },
+                );
+                return { status: 200, body: typeDto(rows[0]!) };
+              },
+            ),
+        );
+      },
+    }),
+
+    // ── Orders (organizer) ────────────────────────────────────────────────────────────────────
+    defineRoute({
+      method: 'GET',
+      path: '/v1/organizations/:organizationId/events/:eventId/orders',
+      operationId: 'listTicketOrders',
+      summary:
+        'An event’s ticket orders, newest first, one page at a time (as ADR-0080). Buyer names and addresses are personal data: registration.manage.',
+      tags: ['ticketing'],
+      requires: 'registration.manage',
+      idempotent: false,
+      schemas: {
+        params: eventParams,
+        query: z
+          .object({
+            status: z.enum(ORDER_STATUSES).optional(),
+            limit: z.coerce.number().int().min(1).max(ORDER_PAGE_MAX).default(ORDER_PAGE_DEFAULT),
+            cursor: z.string().regex(CURSOR_RE).optional(),
+          })
+          .strict(),
+        response: {
+          status: 200,
+          schema: z
+            .object({ data: z.array(orderSchema), nextCursor: z.string().nullable() })
+            .meta({ id: 'TicketOrderList' }),
+        },
+      },
+      async handler({ principal, params, query }) {
+        return withOrganization(
+          pool,
+          principal,
+          params.organizationId,
+          'registration.manage',
+          async (client, access) => {
+            const ev = await client.query(
+              'SELECT 1 FROM eventhub.event WHERE organization_id = $1 AND id = $2',
+              [access.organizationId, params.eventId],
+            );
+            if (ev.rowCount === 0) throw notFound('Event');
+            const cursor = query.cursor ? decodeCursor(query.cursor) : null;
+            // The status shown: an unpaid order whose checkout has expired reads as expired.
+            const { rows: found } = await client.query<{
+              id: string;
+              reference: string;
+              buyer_name: string;
+              buyer_email: string;
+              status: (typeof ORDER_STATUSES)[number];
+              amount_rupiah: string;
+              platform_fee_rupiah: string;
+              paid_amount_rupiah: string | null;
+              paid_late: boolean;
+              created_at: Date;
+              paid_at: Date | null;
+              created_us: string;
+              lines: Array<{
+                ticketTypeId: string;
+                name: string;
+                quantity: number;
+                unitPriceRupiah: number;
+              }>;
+            }>(
+              `SELECT * FROM (
+               SELECT o.id, o.reference, o.buyer_name, o.buyer_email,
+                      CASE WHEN o.status = 'awaiting_payment' AND o.expires_at <= now() THEN 'expired' ELSE o.status END AS status,
+                      o.amount_rupiah, o.platform_fee_rupiah, o.paid_amount_rupiah, o.paid_late, o.created_at, o.paid_at,
+                      (extract(epoch from o.created_at) * 1000000)::bigint::text AS created_us,
+                      (SELECT coalesce(jsonb_agg(jsonb_build_object('ticketTypeId', l.ticket_type_id, 'name', t.name,
+                                'quantity', l.quantity, 'unitPriceRupiah', l.unit_price_rupiah) ORDER BY t.position, t.name), '[]'::jsonb)
+                         FROM eventhub.ticket_order_line l
+                         JOIN eventhub.ticket_type t ON t.id = l.ticket_type_id AND t.organization_id = l.organization_id
+                        WHERE l.order_id = o.id AND l.organization_id = o.organization_id) AS lines
+                 FROM eventhub.ticket_order o
+                WHERE o.organization_id = $1 AND o.event_id = $2
+                  AND ($4::bigint IS NULL
+                       OR (o.created_at, o.id) < (timestamptz 'epoch' + $4::bigint * interval '1 microsecond', $5::uuid))
+             ) x
+             WHERE ($3::text IS NULL OR x.status = $3)
+             ORDER BY x.created_at DESC, x.id DESC
+             LIMIT $6`,
+              [
+                access.organizationId,
+                params.eventId,
+                query.status ?? null,
+                cursor?.createdUs ?? null,
+                cursor?.id ?? null,
+                query.limit + 1,
+              ],
+            );
+            const rows = found.slice(0, query.limit);
+            const last = rows.at(-1);
+            return {
+              status: 200,
+              body: {
+                data: rows.map((r) => ({
+                  id: r.id,
+                  reference: r.reference,
+                  buyerName: r.buyer_name,
+                  buyerEmail: r.buyer_email,
+                  status: r.status,
+                  amountRupiah: Number(r.amount_rupiah),
+                  platformFeeRupiah: Number(r.platform_fee_rupiah),
+                  paidAmountRupiah:
+                    r.paid_amount_rupiah === null ? null : Number(r.paid_amount_rupiah),
+                  paidLate: r.paid_late,
+                  lines: r.lines.map((l) => ({ ...l, unitPriceRupiah: Number(l.unitPriceRupiah) })),
+                  createdAt: r.created_at.toISOString(),
+                  paidAt: r.paid_at?.toISOString() ?? null,
+                })),
+                nextCursor:
+                  found.length > query.limit && last
+                    ? encodeCursor(last.created_us, last.id)
+                    : null,
+              },
+            };
+          },
+        );
+      },
+    }),
+
+    // ── Public: offer, order, status ──────────────────────────────────────────────────────────
+    definePublicRoute({
+      method: 'GET',
+      path: '/v1/public/sites/:handle/events/:eventSlug/tickets',
+      operationId: 'getPublicTicketOffer',
+      summary:
+        'The ticket types on sale for a public event and how many are left. selling is false when the organizer does not sell (yet), the event is over or cancelled, or this EventHub takes no payments.',
+      tags: ['public'],
+      idempotent: false,
+      rateLimit: { max: 120, timeWindow: '1 minute' },
+      schemas: {
+        params: z.object({ handle, eventSlug: slugSchema }).strict(),
+        response: { status: 200, schema: offerSchema },
+      },
+      async handler({ params }) {
+        const { rows } = await withTransaction(pool, {}, (client) =>
+          client.query<{
+            out_selling: boolean;
+            out_ticket_type_id: string | null;
+            out_name: string | null;
+            out_price_rupiah: string | null;
+            out_available: string | null;
+          }>('SELECT * FROM eventhub.public_ticket_offer($1, $2)', [
+            params.handle,
+            params.eventSlug,
+          ]),
+        );
+        if (rows.length === 0) throw notFound('Page');
+        return {
+          status: 200,
+          body: {
+            selling: rows[0]!.out_selling && paidCheckoutAvailable(settings),
+            ticketTypes: rows
+              .filter((r) => r.out_ticket_type_id !== null)
+              .map((r) => ({
+                id: r.out_ticket_type_id!,
+                name: r.out_name!,
+                priceRupiah: Number(r.out_price_rupiah),
+                available: Number(r.out_available),
+              })),
+          },
+        };
+      },
+    }),
+
+    definePublicRoute({
+      method: 'POST',
+      path: '/v1/public/sites/:handle/events/:eventSlug/orders',
+      operationId: 'createPublicTicketOrder',
+      summary: `Order tickets: holds them for ${HOLD_MINUTES} minutes and answers with the provider’s payment page. The same checkoutKey again returns the same order. 409 when sold out, not on sale or closed; 503 when the payment provider cannot be reached (retry with the same checkoutKey).`,
+      tags: ['public'],
+      idempotent: false,
+      idempotencyExempt:
+        'Keyed by checkoutKey: repeating it finds the same order and the same checkout.',
+      rateLimit: PUBLIC_ORDER_LIMIT,
+      schemas: {
+        params: z.object({ handle, eventSlug: slugSchema }).strict(),
+        body: orderBody,
+        response: { status: 201, schema: createdOrderSchema },
+      },
+      async handler({ params, body, correlationId }) {
+        const gateway = settings.gateway;
+        const fee = settings.platformFee;
+        const site = settings.publicSiteUrl;
+        if (!gateway || !fee || !site) {
+          throw new AppError('conflict', 'Tickets are not on sale.', {
+            details: { reason: 'not_selling' },
+          });
+        }
+        // A filled honeypot is refused like a closed sale: nothing is held.
+        if (body.website) {
+          throw new AppError('conflict', 'Tickets are not on sale.', {
+            details: { reason: 'not_selling' },
+          });
+        }
+        const reference = `ord-${body.checkoutKey.replaceAll('-', '')}`;
+        const order = await withTransaction(pool, {}, async (client) => {
+          const { rows } = await client.query<{
+            out_outcome: string;
+            out_order_id: string | null;
+            out_organization_id: string | null;
+            out_event_id: string | null;
+            out_amount: string | null;
+            out_fee: string | null;
+            out_expires_at: Date | null;
+            out_seller_account_id: string | null;
+          }>(
+            'SELECT * FROM eventhub.public_create_ticket_order($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)',
+            [
+              params.handle,
+              params.eventSlug,
+              body.email,
+              body.name,
+              JSON.stringify(body.lines),
+              reference,
+              fee.basisPoints,
+              fee.flatRupiahPerTicket,
+              HOLD_MINUTES,
+              HOLD_GRACE_MINUTES,
+            ],
+          );
+          const r = rows[0]!;
+          if (r.out_outcome === 'created' && r.out_organization_id && r.out_order_id) {
+            await setTenantContext(client, r.out_organization_id);
+            await audit(
+              client,
+              r.out_organization_id,
+              SYSTEM,
+              'ticket_order.created',
+              'ticket_order',
+              r.out_order_id,
+              correlationId,
+              {
+                eventId: r.out_event_id,
+                amountRupiah: Number(r.out_amount),
+                platformFeeRupiah: Number(r.out_fee),
+                source: 'public_site',
+              },
+            );
+          }
+          return r;
+        });
+        switch (order.out_outcome) {
+          case 'created':
+            break;
+          case 'existing':
+            // A repeat after the hold ended: the order cannot be paid any more.
+            if (order.out_expires_at! <= new Date()) {
+              throw new AppError('conflict', 'This order has expired. Start again.', {
+                details: { reason: 'order_expired' },
+              });
+            }
+            break;
+          case 'sold_out':
+            throw new AppError('conflict', 'Not enough tickets are left.', {
+              details: { reason: 'sold_out' },
+            });
+          case 'invalid_lines':
+            throw new AppError('validation_failed', 'Choose tickets that are on sale.', {
+              details: {
+                fields: [{ path: 'body.lines', message: 'Choose tickets that are on sale.' }],
+              },
+            });
+          case 'not_selling':
+          case 'fee_exceeds_price':
+            throw new AppError('conflict', 'Tickets are not on sale.', {
+              details: { reason: 'not_selling' },
+            });
+          case 'closed':
+            throw new AppError('conflict', 'Ticket sales are closed.', {
+              details: { reason: 'sales_closed' },
+            });
+          case 'cancelled':
+            throw new AppError('conflict', 'This event is cancelled.', {
+              details: { reason: 'event_cancelled' },
+            });
+          case 'reference_taken':
+            throw new AppError('conflict', 'Start the order again.', {
+              details: { reason: 'checkout_key_used' },
+            });
+          default:
+            throw notFound('Page');
+        }
+        const returnUrl = orderReturnUrl(site, params.handle, reference);
+        let checkout;
+        try {
+          // Idempotent per reference: a retry (same checkoutKey) gets the same checkout.
+          checkout = await gateway.createCheckout({
+            reference,
+            sellerAccountId: order.out_seller_account_id!,
+            amount: Number(order.out_amount),
+            platformFee: Number(order.out_fee),
+            description: `Tickets (${reference})`,
+            payerEmail: body.email,
+            successUrl: returnUrl,
+            failureUrl: returnUrl,
+            expiresAt: order.out_expires_at!,
+          });
+        } catch (error) {
+          if (error instanceof InvalidPaymentRequest) throw error; // a bug: surfaces as 500
+          throw new AppError(
+            'service_unavailable',
+            'Payments are unavailable right now. Try again in a moment.',
+            {
+              details: { reason: 'payment_provider_unavailable' },
+            },
+          );
+        }
+        const attached = await withTransaction(pool, {}, async (client) => {
+          const res = await client.query<{ ok: boolean }>(
+            'SELECT eventhub.public_attach_checkout($1, $2, $3, $4) AS ok',
+            [reference, gateway.name, checkout.providerCheckoutId, checkout.paymentUrl],
+          );
+          return res.rows[0]!.ok;
+        });
+        if (!attached) {
+          throw new AppError('conflict', 'Start the order again.', {
+            details: { reason: 'checkout_key_used' },
+          });
+        }
+        return {
+          status: 201,
+          body: {
+            reference,
+            paymentUrl: checkout.paymentUrl,
+            amountRupiah: Number(order.out_amount),
+            expiresAt: order.out_expires_at!.toISOString(),
+          },
+        };
+      },
+    }),
+
+    definePublicRoute({
+      method: 'GET',
+      path: '/v1/public/orders/:reference',
+      operationId: 'getPublicTicketOrderStatus',
+      summary: 'Where a buyer’s order stands, by its reference: no name or address.',
+      tags: ['public'],
+      idempotent: false,
+      rateLimit: { max: 60, timeWindow: '1 minute' },
+      schemas: {
+        params: z.object({ reference: orderReference }).strict(),
+        response: { status: 200, schema: orderStatusSchema },
+      },
+      async handler({ params }) {
+        const { rows } = await withTransaction(pool, {}, (client) =>
+          client.query<{
+            out_status: 'awaiting_payment' | 'paid' | 'expired' | 'failed';
+            out_amount: string;
+            out_ticket_count: number;
+            out_event_name: string;
+            out_payment_url: string | null;
+            out_expires_at: Date;
+          }>('SELECT * FROM eventhub.public_ticket_order_status($1)', [params.reference]),
+        );
+        const r = rows[0];
+        if (!r) throw notFound('Order');
+        return {
+          status: 200,
+          body: {
+            status: r.out_status,
+            amountRupiah: Number(r.out_amount),
+            ticketCount: r.out_ticket_count,
+            eventName: r.out_event_name,
+            paymentUrl: r.out_payment_url,
+            expiresAt: r.out_expires_at.toISOString(),
+          },
+        };
+      },
+    }),
+
+    // ── Webhook ───────────────────────────────────────────────────────────────────────────────
+    definePublicRoute({
+      method: 'POST',
+      path: '/v1/webhooks/payments',
+      operationId: 'receivePaymentWebhook',
+      summary:
+        "The payment provider's signed webhook: paid, expired or failed. 204 when applied or ignored; 401 for a bad or stale signature. Off (404) without a gateway.",
+      tags: ['webhooks'],
+      idempotent: false,
+      idempotencyExempt:
+        "The provider's event ID is recorded once; a retried delivery of the same event is a no-op.",
+      rateLimit: { max: 600, timeWindow: '1 minute' },
+      bodyLimit: MAX_WEBHOOK_BODY,
+      rawBody: true,
+      schemas: { body: z.string().max(MAX_WEBHOOK_BODY), response: { status: 204 } },
+      async handler({ body, headers, correlationId }) {
+        const gateway = settings.gateway;
+        if (!gateway) throw new AppError('not_found', 'Route not found.');
+        let event;
+        try {
+          event = gateway.parseWebhook(body, headers, new Date());
+        } catch (error) {
+          if (error instanceof WebhookRejected) {
+            throw error.reason === 'malformed'
+              ? new AppError('validation_failed', 'Unrecognised webhook payload.')
+              : new AppError('unauthenticated', 'Invalid or expired webhook signature.', {
+                  details: { reason: `webhook_${error.reason}` },
+                });
+          }
+          throw error;
+        }
+        if (!event) return { status: 204, body: null };
+        const e = event;
+        await withTransaction(pool, {}, async (client) => {
+          const { rows } = await client.query<{
+            out_result: string;
+            out_order_id: string | null;
+            out_organization_id: string | null;
+            out_event_id: string | null;
+          }>('SELECT * FROM eventhub.apply_payment_event($1, $2, $3, $4, $5, $6, $7)', [
+            gateway.name,
+            e.eventId,
+            e.outcome,
+            e.reference,
+            e.providerCheckoutId,
+            e.amount,
+            e.occurredAt,
+          ]);
+          const r = rows[0]!;
+          if (!r.out_order_id || !r.out_organization_id || r.out_result === 'ignored') return;
+          await setTenantContext(client, r.out_organization_id);
+          // Amounts and states only; never the buyer.
+          await audit(
+            client,
+            r.out_organization_id,
+            SYSTEM,
+            `ticket_order.${r.out_result}`,
+            'ticket_order',
+            r.out_order_id,
+            correlationId,
+            {
+              eventId: r.out_event_id,
+              provider: gateway.name,
+              ...(e.outcome === 'paid' ? { paidAmountRupiah: e.amount } : {}),
+            },
+          );
+        });
+        return { status: 204, body: null };
+      },
+    }),
+  ];
+}

@@ -671,3 +671,93 @@ describe('loadApiConfig: rate-limit store (ADR-0076)', () => {
     expect(e.message).not.toContain('10.0.0.5');
   });
 });
+
+describe('loadApiConfig: paid checkout (ADR-0081)', () => {
+  const local = { EVENTHUB_ENV: 'local', DATABASE_APP_URL: localUrl };
+  const remote = {
+    DATABASE_APP_URL: `postgres://eventhub_app:${SECRET}@db.internal:5432/eventhub?sslmode=verify-full`,
+    TRUST_PROXY: '10.0.0.1',
+    MFA_ENCRYPTION_KEY: MFA_KEY,
+  };
+  const testKey = 'k'.repeat(40);
+
+  it('is off with nothing set: no gateway, no fee, no number in code', () => {
+    expect(loadApiConfig(local).payments).toEqual({
+      gateway: null,
+      platformFee: null,
+      publicSiteUrl: null,
+    });
+  });
+
+  it('takes the fee only from configuration; the flat part needs the rate', () => {
+    expect(
+      loadApiConfig({ ...local, PLATFORM_FEE_BASIS_POINTS: '250' }).payments.platformFee,
+    ).toEqual({ basisPoints: 250, flatRupiahPerTicket: 0 });
+    expect(
+      loadApiConfig({
+        ...local,
+        PLATFORM_FEE_BASIS_POINTS: '0',
+        PLATFORM_FEE_FLAT_RUPIAH: '2500',
+      }).payments.platformFee,
+    ).toEqual({ basisPoints: 0, flatRupiahPerTicket: 2500 });
+    expect(
+      captureError(() => loadApiConfig({ ...local, PLATFORM_FEE_FLAT_RUPIAH: '2500' })).keys,
+    ).toEqual(['PLATFORM_FEE_BASIS_POINTS']);
+    for (const bad of ['-1', '10001', '2.5', 'ten']) {
+      expect(
+        captureError(() => loadApiConfig({ ...local, PLATFORM_FEE_BASIS_POINTS: bad })).keys,
+        bad,
+      ).toEqual(['PLATFORM_FEE_BASIS_POINTS']);
+    }
+  });
+
+  it('allows the in-memory gateway locally only, with its test key', () => {
+    expect(
+      loadApiConfig({ ...local, PAYMENT_GATEWAY: 'in_memory', PAYMENT_TEST_SIGNING_KEY: testKey })
+        .payments.gateway,
+    ).toEqual({ kind: 'in_memory', signingKey: testKey });
+    expect(
+      captureError(() => loadApiConfig({ ...local, PAYMENT_GATEWAY: 'in_memory' })).keys,
+    ).toEqual(['PAYMENT_TEST_SIGNING_KEY']);
+    expect(
+      captureError(() =>
+        loadApiConfig({
+          ...local,
+          PAYMENT_GATEWAY: 'in_memory',
+          PAYMENT_TEST_SIGNING_KEY: 'short',
+        }),
+      ).keys,
+    ).toEqual(['PAYMENT_TEST_SIGNING_KEY']);
+    // No provider name is accepted before its adapter exists.
+    expect(captureError(() => loadApiConfig({ ...local, PAYMENT_GATEWAY: 'xendit' })).keys).toEqual(
+      ['PAYMENT_GATEWAY'],
+    );
+    for (const env of ['staging', 'production']) {
+      const e = captureError(() =>
+        loadApiConfig({
+          ...remote,
+          EVENTHUB_ENV: env,
+          PAYMENT_GATEWAY: 'in_memory',
+          PAYMENT_TEST_SIGNING_KEY: testKey,
+        }),
+      );
+      expect(e.keys, env).toEqual(['PAYMENT_GATEWAY']);
+      expect(e.message).not.toContain(testKey);
+    }
+  });
+
+  it('needs an https site address in staging and production', () => {
+    const e = captureError(() =>
+      loadApiConfig({
+        ...remote,
+        EVENTHUB_ENV: 'production',
+        PUBLIC_SITE_URL: 'http://{handle}.events.example',
+      }),
+    );
+    expect(e.keys).toEqual(['PUBLIC_SITE_URL']);
+    expect(
+      loadApiConfig({ ...local, PUBLIC_SITE_URL: 'http://{handle}.localhost:3002' }).payments
+        .publicSiteUrl,
+    ).toBe('http://{handle}.localhost:3002');
+  });
+});

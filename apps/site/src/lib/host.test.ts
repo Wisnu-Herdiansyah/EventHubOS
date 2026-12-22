@@ -82,4 +82,20 @@ describe('site CSP', async () => {
       expect(internalPath('acme', bad), bad).toBeNull();
     }
   });
+
+  it('maps a ticket order’s status page, and only real references (ADR-0081)', () => {
+    const ref = `ord-${'0a'.repeat(16)}`;
+    expect(internalPath('acme', `/orders/${ref}`)).toBe(`/o/acme/${ref}`);
+    // `/orders` alone is still an ordinary event slug.
+    expect(internalPath('acme', '/orders')).toBe('/s/acme/orders');
+    for (const bad of [
+      `/orders/${ref.toUpperCase()}`,
+      `/orders/${ref}x`,
+      '/orders/ord-123',
+      `/orders/${ref}/extra`,
+      `/order/${ref}`,
+    ]) {
+      expect(internalPath('acme', bad), bad).toBeNull();
+    }
+  });
 });

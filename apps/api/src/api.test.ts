@@ -46,18 +46,24 @@ describe('OpenAPI contract', () => {
     // Calendar files carry what the public page shows, under the same rules (ADR-0048).
     // Attendees give feedback with the personal link from their email (ADR-0063).
     // With the same link that cancels, they can correct their own details (ADR-0065).
+    // Buyers see what is on sale, order, and check their order by its unguessable reference; the
+    // payment provider's webhook is authenticated by its signature (ADR-0081).
     expect(publicOps).toEqual([
       'cancelRegistrationByLink',
       'completeMfaLogin',
       'completePasswordReset',
       'countPublicPageView',
+      'createPublicTicketOrder',
       'getPublicAsset',
       'getPublicEventCalendar',
       'getPublicEventPage',
+      'getPublicTicketOffer',
+      'getPublicTicketOrderStatus',
       'getRegistrationDetailsByLink',
       'logIn',
       'lookUpFeedbackLink',
       'receiveEmailFeedback',
+      'receivePaymentWebhook',
       'registerForEvent',
       'requestPasswordReset',
       'signUp',

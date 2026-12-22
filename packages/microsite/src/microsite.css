@@ -534,3 +534,49 @@ button.site-cta:disabled {
 .site-speaker {
   scroll-margin-top: 5rem;
 }
+
+/* Paid tickets (ADR-0081). */
+.site-tix-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.site-tix {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.site-tix__name {
+  display: flex;
+  flex-direction: column;
+  font-weight: 600;
+}
+
+.site-tix__price {
+  font-weight: 400;
+  color: var(--site-text-secondary);
+}
+
+.site-tix__qty {
+  width: 5rem;
+  flex: none;
+}
+
+.site-tix__soldout {
+  color: var(--site-text-secondary);
+  font-weight: 600;
+}
+
+.site-order-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem;
+  margin-top: 0.75rem;
+}

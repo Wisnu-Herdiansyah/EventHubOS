@@ -74,6 +74,33 @@ describe('InMemoryPaymentGateway', () => {
     expect((error as InvalidPaymentRequest).field).toBe('amount');
   });
 
+  it('sends buyers back to https addresses, or plain http only on this machine', async () => {
+    const g = new InMemoryPaymentGateway(KEY);
+    const attempt = (returnUrl: string, n: number) =>
+      g
+        .createCheckout({
+          reference: `order-0000010${n}`,
+          sellerAccountId: 'acct',
+          amount: 100,
+          platformFee: 0,
+          description: 'Ticket',
+          payerEmail: 'b@example.test',
+          successUrl: returnUrl,
+          failureUrl: returnUrl,
+          expiresAt: new Date('2027-03-01T09:15:00Z'),
+        })
+        .then(
+          () => 'ok',
+          (e: unknown) => (e as InvalidPaymentRequest).field,
+        );
+    expect(await attempt('https://s.example.test/orders/x', 1)).toBe('ok');
+    expect(await attempt('http://jakarta.localhost:3000/orders/x', 2)).toBe('ok');
+    expect(await attempt('http://127.0.0.1:3000/orders/x', 3)).toBe('ok');
+    expect(await attempt('http://s.example.test/orders/x', 4)).toBe('successUrl');
+    expect(await attempt('http://localhost.example.test/orders/x', 5)).toBe('successUrl');
+    expect(await attempt('javascript:alert(1)', 6)).toBe('successUrl');
+  });
+
   it('ignores event types it does not know, rather than reading them as an outcome', () => {
     const g = new InMemoryPaymentGateway(KEY);
     const now = new Date('2027-03-01T09:00:00Z');

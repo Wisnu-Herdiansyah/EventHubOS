@@ -6,6 +6,7 @@ import {
   InMemoryObjectStore,
   type BreachedPasswordChecker,
   type ObjectStore,
+  InMemoryPaymentGateway,
 } from '@eventhub/kernel';
 import { LocalDirectoryObjectStore } from '@eventhub/kernel/object-stores';
 import { CloudStorageObjectStore, cloudStorageBucket } from '@eventhub/kernel/gcs-object-store';
@@ -84,6 +85,15 @@ const app = await buildApp({
   ...(rateLimitStore ? { rateLimitStore } : {}),
   validateResponses: config.environment !== 'production',
   requireLegalDocuments: config.environment === 'staging' || config.environment === 'production',
+  ticketing: {
+    // ADR-0081: only the local fake exists; configuration refuses it in staging and production.
+    gateway:
+      config.payments.gateway?.kind === 'in_memory'
+        ? new InMemoryPaymentGateway(config.payments.gateway.signingKey)
+        : null,
+    platformFee: config.payments.platformFee,
+    publicSiteUrl: config.payments.publicSiteUrl,
+  },
 });
 
 // ADR-0078: the password was accepted on length alone; never the password or its hash.

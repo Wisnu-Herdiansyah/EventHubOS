@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { Metadata } from 'next';
 import { siteConfig, siteDevPort } from '@/lib/config';
 import { headers } from 'next/headers';
@@ -6,14 +7,40 @@ import { after } from 'next/server';
 import { SitePreview } from '@eventhub/microsite';
 import { eventDateLine } from '@/lib/format';
 import { RegisterForm } from '@/components/register-form';
+import { TicketForm } from '@/components/ticket-form';
 import { countView } from '@/lib/count-view';
 import { countsAsView } from '@/lib/page-views';
-import { publicEventPage, type PublicEventPage as PublicEventPageData } from '@/lib/public-api';
+import {
+  publicEventPage,
+  ticketOffer,
+  type PublicEventPage as PublicEventPageData,
+  type TicketOffer,
+} from '@/lib/public-api';
 
 type Params = Promise<{ handle: string; eventSlug: string }>;
 
-/** The registration form while open or taking a waitlist; otherwise a short status (ADR-0023). */
-function registerSlot(page: PublicEventPageData, handle: string, eventSlug: string) {
+/**
+ * Tickets on sale (ADR-0081) take the place of the free registration form; otherwise the
+ * registration form while open or taking a waitlist, or a short status (ADR-0023).
+ */
+function registerSlot(
+  page: PublicEventPageData,
+  handle: string,
+  eventSlug: string,
+  offer: TicketOffer | null,
+) {
+  if (offer?.selling && offer.ticketTypes.length > 0) {
+    return (
+      <TicketForm
+        handle={handle}
+        eventSlug={eventSlug}
+        checkoutKey={randomUUID()}
+        tickets={offer.ticketTypes}
+        privacyPolicyUrl={page.privacyPolicyUrl}
+        timeZone={page.timezone}
+      />
+    );
+  }
   const r = page.registration;
   if (r.state === 'open' || r.state === 'waitlist') {
     const register = page.sections.find((s) => s.type === 'register');
@@ -79,6 +106,7 @@ export default async function PublicEventPage({ params }: { params: Params }) {
   const { handle, eventSlug } = await params;
   const page = await publicEventPage(handle, eventSlug);
   if (!page) notFound();
+  const offer = await ticketOffer(handle, eventSlug);
   // Page views (ADR-0044): counted after the response, for real page loads only.
   const h = await headers();
   if (countsAsView(h)) {
@@ -94,7 +122,7 @@ export default async function PublicEventPage({ params }: { params: Params }) {
         <SitePreview
           asPage
           brand={page.theme === 'default' ? undefined : page.theme}
-          registerSlot={registerSlot(page, handle, eventSlug)}
+          registerSlot={registerSlot(page, handle, eventSlug, offer)}
           name={page.name}
           lang={page.language}
           dateLine={eventDateLine(page.startsAt, page.timezone)}

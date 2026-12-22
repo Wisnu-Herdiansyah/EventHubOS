@@ -11,3 +11,15 @@ export function eventDateLine(startsAt: string, timeZone: string): string {
     timeZoneName: 'shortOffset',
   }).format(new Date(startsAt));
 }
+
+/** "Rp 150.000": whole rupiah, as Indonesian buyers read prices (ADR-0081). Pure; unit-tested. */
+export function rupiah(amount: number): string {
+  return new Intl.NumberFormat('id-ID', {
+    style: 'currency',
+    currency: 'IDR',
+    maximumFractionDigits: 0,
+    minimumFractionDigits: 0,
+  })
+    .format(amount)
+    .replace(/\u00a0/g, ' ');
+}

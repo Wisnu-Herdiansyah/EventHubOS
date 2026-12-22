@@ -8,6 +8,8 @@ export const SLUG = /^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$/;
 /** A library image (ADR-0042): /images/{uuid}/{small|large}.webp */
 const IMAGE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const IMAGE_FILE = /^(small|large)\.webp$/;
+/** A ticket order's reference (ADR-0081). */
+const ORDER = /^ord-[0-9a-f]{32}$/;
 
 export function handleFromHost(host: string | null, siteDomain: string): string | null {
   if (!host) return null;
@@ -32,6 +34,10 @@ export function internalPath(handle: string, pathname: string): string | null {
   // An attendee's ticket (ADR-0029); the registration ID stays in the fragment.
   if (parts.length === 2 && SLUG.test(parts[0]!) && parts[1] === 'ticket') {
     return `/s/${handle}/${parts[0]}/ticket`;
+  }
+  // Where a ticket order stands: the payment page sends buyers back here (ADR-0081).
+  if (parts.length === 2 && parts[0] === 'orders' && ORDER.test(parts[1]!)) {
+    return `/o/${handle}/${parts[1]}`;
   }
   // The event as a calendar file (ADR-0048).
   if (parts.length === 2 && SLUG.test(parts[0]!) && parts[1] === 'calendar.ics') {

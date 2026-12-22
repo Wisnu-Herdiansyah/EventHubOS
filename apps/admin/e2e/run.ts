@@ -107,6 +107,9 @@ const mailDir = await mkdtemp(join(tmpdir(), 'eventhub-e2e-mail-'));
 const objectDir = await mkdtemp(join(tmpdir(), 'eventhub-e2e-objects-'));
 // The email provider's webhook secret (ADR-0043): random per run; tests sign deliveries with it.
 const emailWebhookSecret = `whsec_${randomBytes(24).toString('base64')}`;
+// Paid tickets (ADR-0081): the in-memory gateway's webhook key, random per run, shared with the
+// tests so they can send the payment outcome the provider would.
+const paymentSigningKey = randomBytes(24).toString('hex');
 // Shared by the API, both web apps and the fixtures for this run only (ADR-0058).
 const visitorAddressKey = randomBytes(32).toString('hex');
 // WebKit's HTTPS front (e2e/https-front.ts): its throwaway certificate lives here.
@@ -182,6 +185,12 @@ try {
     OBJECT_STORE: 'local_directory',
     OBJECT_STORE_DIR: objectDir,
     RESEND_WEBHOOK_SECRET: emailWebhookSecret,
+    // Paid tickets (ADR-0081): the local fake gateway, and a test fee rate (no default exists).
+    PAYMENT_GATEWAY: 'in_memory',
+    PAYMENT_TEST_SIGNING_KEY: paymentSigningKey,
+    PLATFORM_FEE_BASIS_POINTS: '250',
+    PLATFORM_FEE_FLAT_RUPIAH: '1000',
+    PUBLIC_SITE_URL: siteTemplate,
     // A short built-in list instead of the live service (ADR-0078): no network in browser tests.
     BREACHED_PASSWORD_CHECK: 'in_memory', // pragma: allowlist secret (a setting name, not a secret)
   });
@@ -251,6 +260,7 @@ try {
     E2E_API_URL: apiUrl,
     E2E_MAIL_DIR: mailDir,
     E2E_EMAIL_WEBHOOK_SECRET: emailWebhookSecret,
+    E2E_PAYMENT_SIGNING_KEY: paymentSigningKey,
     E2E_VISITOR_ADDRESS_KEY: visitorAddressKey,
     E2E_SITE_URL_TEMPLATE: siteTemplate,
     // Disposable test database, for fixtures that cannot wait in real time (e.g. idle timeout).

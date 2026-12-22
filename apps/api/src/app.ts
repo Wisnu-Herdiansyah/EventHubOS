@@ -40,6 +40,7 @@ import { emailFeedbackRoutes } from './modules/email-feedback/routes.ts';
 import { platformRoutes } from './modules/platform/routes.ts';
 import { supportRoutes } from './modules/support/routes.ts';
 import { notificationRoutes } from './modules/notifications/routes.ts';
+import { ticketingRoutes, type TicketingSettings } from './modules/ticketing/routes.ts';
 
 export interface AppDependencies {
   pool: Pool;
@@ -65,6 +66,8 @@ export interface AppDependencies {
   emailFeedback?: EmailFeedbackReceiver | null;
   /** Staging and production: refuse new organizations until terms are published (ADR-0075). */
   requireLegalDocuments?: boolean;
+  /** Paid tickets (ADR-0081); omitted, paid checkout is off and the webhook answers 404. */
+  ticketing?: TicketingSettings;
 }
 
 const CORRELATION_RE = /^[A-Za-z0-9._:-]{8,128}$/;
@@ -78,7 +81,10 @@ export interface RouteFactoryDeps {
   objectStore?: ObjectStore | null;
   emailFeedback?: EmailFeedbackReceiver | null;
   requireLegalDocuments?: boolean;
+  ticketing?: TicketingSettings;
 }
+
+const NO_TICKETING: TicketingSettings = { gateway: null, platformFee: null, publicSiteUrl: null };
 
 export function allRoutes(deps: RouteFactoryDeps): AnyRoute[] {
   return [
@@ -95,6 +101,7 @@ export function allRoutes(deps: RouteFactoryDeps): AnyRoute[] {
     ...pageRoutes(deps.pool),
     ...publicSiteRoutes(deps.pool),
     ...registrationRoutes(deps.pool),
+    ...ticketingRoutes(deps.pool, deps.ticketing ?? NO_TICKETING),
     ...reportRoutes(deps.pool),
     ...feedbackRoutes(deps.pool),
     ...announcementRoutes(deps.pool),
