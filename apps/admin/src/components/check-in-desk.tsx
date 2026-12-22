@@ -25,7 +25,7 @@ type Attendee = components['schemas']['Registration'];
 
 /** "2 of 3 tickets used" for a ticket holder (ADR-0082), or null for a free registration. */
 function ticketsLine(a: Attendee): string | null {
-  if (!a.tickets) return null;
+  if (!a.tickets || a.tickets.total === 0) return null;
   return `${a.tickets.checkedIn} of ${a.tickets.total} ${a.tickets.total === 1 ? 'ticket' : 'tickets'} used`;
 }
 
@@ -90,6 +90,14 @@ export function CheckInDesk(props: {
       const a = r.data[0];
       if (!a) {
         setScan({ tone: 'danger', text: 'This ticket is not for this event.' });
+        return;
+      }
+      if (r.ticket?.refunded) {
+        // ADR-0083: said before anything else, so staff can explain it.
+        setScan({
+          tone: 'danger',
+          text: `${a.name}’s ticket ${r.ticket.number} of ${r.ticket.of} was refunded. It does not admit anyone.`,
+        });
         return;
       }
       if (a.status === 'cancelled') {
@@ -278,7 +286,11 @@ export function CheckInDesk(props: {
                   ) : null}
                   {a.tickets ? <span className="table__secondary">{ticketsLine(a)}</span> : null}
                 </span>
-                {a.tickets ? (
+                {a.tickets?.total === 0 ? (
+                  <Badge tone="danger" dot>
+                    Tickets refunded
+                  </Badge>
+                ) : a.tickets ? (
                   <>
                     {a.tickets.checkedIn > 0 ? (
                       <Button

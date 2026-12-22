@@ -26,7 +26,14 @@ export function parseRupiah(raw: string): number | null {
   return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 
-export type OrderStatus = 'awaiting_payment' | 'paid' | 'expired' | 'failed' | 'needs_review';
+export type OrderStatus =
+  | 'awaiting_payment'
+  | 'paid'
+  | 'expired'
+  | 'failed'
+  | 'needs_review'
+  | 'refund_pending'
+  | 'refunded';
 
 export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
   awaiting_payment: 'Awaiting payment',
@@ -34,6 +41,8 @@ export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
   expired: 'Expired',
   failed: 'Payment failed',
   needs_review: 'Check the amount',
+  refund_pending: 'Refund under way',
+  refunded: 'Refunded',
 };
 
 export const ORDER_STATUS_TONES: Record<
@@ -45,7 +54,22 @@ export const ORDER_STATUS_TONES: Record<
   expired: 'neutral',
   failed: 'neutral',
   needs_review: 'warning',
+  refund_pending: 'warning',
+  refunded: 'neutral',
 };
+
+export type RefundFailure = 'insufficient_balance' | 'refused' | 'provider_failed';
+
+/** Why a refund did not go through (ADR-0083), and that the buyer keeps their tickets. */
+export function refundFailureText(reason: RefundFailure | null): string {
+  const why =
+    reason === 'insufficient_balance'
+      ? 'your account with the payment provider does not have enough balance'
+      : reason === 'refused'
+        ? 'the payment provider refused it'
+        : 'the payment provider could not send the money';
+  return `The refund did not go through: ${why}. The buyer still has their tickets.`;
+}
 
 const CURSOR = /^[A-Za-z0-9_-]{1,200}$/;
 

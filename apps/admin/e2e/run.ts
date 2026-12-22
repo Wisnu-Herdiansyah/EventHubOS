@@ -190,6 +190,7 @@ try {
     PAYMENT_TEST_SIGNING_KEY: paymentSigningKey,
     PLATFORM_FEE_BASIS_POINTS: '250',
     PLATFORM_FEE_FLAT_RUPIAH: '1000',
+    REFUND_PLATFORM_FEE: 'return',
     PUBLIC_SITE_URL: siteTemplate,
     // A short built-in list instead of the live service (ADR-0078): no network in browser tests.
     BREACHED_PASSWORD_CHECK: 'in_memory', // pragma: allowlist secret (a setting name, not a secret)

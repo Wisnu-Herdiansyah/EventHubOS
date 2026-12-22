@@ -341,6 +341,12 @@ const apiSchema = baseSchema.extend({
    */
   PLATFORM_FEE_BASIS_POINTS: z.coerce.number().int().min(0).max(10_000).optional(),
   PLATFORM_FEE_FLAT_RUPIAH: z.coerce.number().int().min(0).max(1_000_000).optional(),
+  /**
+   * What happens to EventHub's platform fee when an organizer refunds an order (ADR-0083). The
+   * buyer always gets everything back; `return` takes the fee's part from EventHub, `keep` takes
+   * it all from the organizer. There is no default: until it is set, refunds stay off.
+   */
+  REFUND_PLATFORM_FEE: z.enum(['return', 'keep']).optional(),
   /** Where the payment page sends buyers back to (ADR-0081); the same value as the worker's. */
   PUBLIC_SITE_URL: publicSiteUrlField,
 });
@@ -350,6 +356,8 @@ export interface PaymentsConfig {
   /** `signingKey` is a secret: never log. */
   gateway: { kind: 'in_memory'; signingKey: string } | null;
   platformFee: { basisPoints: number; flatRupiahPerTicket: number } | null;
+  /** Whether a refund returns the platform fee (ADR-0083); null: refunds are off. */
+  refundPlatformFee: 'return' | 'keep' | null;
   publicSiteUrl: string | null;
 }
 
@@ -489,6 +497,7 @@ export function loadApiConfig(env: Readonly<Record<string, string | undefined>>)
               basisPoints: c.PLATFORM_FEE_BASIS_POINTS,
               flatRupiahPerTicket: c.PLATFORM_FEE_FLAT_RUPIAH ?? 0,
             },
+      refundPlatformFee: c.REFUND_PLATFORM_FEE ?? null,
       publicSiteUrl: c.PUBLIC_SITE_URL ?? null,
     },
   };

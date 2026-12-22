@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseOrderCursor, parseRupiah, rupiah } from './tickets';
+import { parseOrderCursor, parseRupiah, rupiah, refundFailureText } from './tickets';
 
 describe('rupiah', () => {
   it('shows whole rupiah with Indonesian grouping', () => {
@@ -34,6 +34,14 @@ describe('parseRupiah', () => {
     ]) {
       expect(parseRupiah(bad), bad).toBeNull();
     }
+  });
+});
+
+describe('refundFailureText', () => {
+  it('says why, and that the tickets still work', () => {
+    expect(refundFailureText('insufficient_balance')).toMatch(/not have enough balance.*still has/);
+    expect(refundFailureText('refused')).toMatch(/provider refused it/);
+    expect(refundFailureText('provider_failed')).toMatch(/could not send the money/);
   });
 });
 

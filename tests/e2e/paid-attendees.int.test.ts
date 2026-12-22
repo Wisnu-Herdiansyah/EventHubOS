@@ -69,6 +69,7 @@ describe('paid attendees', () => {
       ticketing: {
         gateway,
         platformFee: { basisPoints: 250, flatRupiahPerTicket: 1_000 },
+        refundPlatformFee: null,
         publicSiteUrl: SITE,
       },
     });

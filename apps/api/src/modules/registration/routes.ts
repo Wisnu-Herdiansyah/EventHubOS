@@ -123,7 +123,8 @@ const registrationSchema = z
     emailUndeliverable: z.boolean().optional(),
     /**
      * Paid tickets this person holds (ADR-0082) and how many have been used at the door, or null
-     * for a free registration.
+     * for a free registration. Refunded tickets do not count, so a buyer with none left has 0
+     * (ADR-0083).
      */
     tickets: ticketCountsSchema.nullable(),
   })
@@ -262,6 +263,8 @@ const doorTicketSchema = z
     number: z.number().int(),
     of: z.number().int(),
     checkedInAt: z.iso.datetime().nullable(),
+    /** Its order was refunded, or is being refunded (ADR-0083): it admits nobody. */
+    refunded: z.boolean(),
   })
   .meta({ id: 'DoorTicket' });
 
@@ -278,7 +281,8 @@ const prefixed = (alias: string) =>
 /**
  * Door counts (ADR-0028), with paid tickets (ADR-0082): a confirmed registration without
  * tickets is one person; one with tickets is as many people as it holds tickets. Null when the
- * event is not this organization's.
+ * event is not this organization's. Refunded tickets count for nobody, as in
+ * registration_ticket_counts (ADR-0083).
  */
 async function doorCounts(
   client: PoolClient,
@@ -295,10 +299,14 @@ async function doorCounts(
        FROM eventhub.event e
        LEFT JOIN eventhub.registration r
          ON r.organization_id = e.organization_id AND r.event_id = e.id
-       LEFT JOIN LATERAL (SELECT count(*) AS total, count(t.checked_in_at) AS used
+       LEFT JOIN LATERAL (SELECT count(*) FILTER (WHERE t.voided_at IS NULL) AS total,
+                                 count(t.checked_in_at) FILTER (WHERE t.voided_at IS NULL) AS used
                             FROM eventhub.admission_ticket t
+                            JOIN eventhub.ticket_order o ON o.id = t.order_id
                            WHERE t.registration_id = r.id
-                          HAVING count(*) > 0) tk ON true
+                          HAVING count(*) > 0
+                             AND (count(*) FILTER (WHERE t.voided_at IS NULL) > 0
+                                  OR NOT bool_and(o.registration_kept))) tk ON true
       WHERE e.organization_id = $1 AND e.id = $2
       GROUP BY e.id`,
     [organizationId, eventId],
@@ -330,6 +338,10 @@ function refuseUnadmittable(status: Status): void {
   }
 }
 
+/** ADR-0083: a ticket admits nobody from the moment its order's refund is asked for. */
+const ticketRefunded = () =>
+  new AppError('conflict', 'This ticket was refunded.', { details: { reason: 'ticket_refunded' } });
+
 /**
  * Checks one paid ticket in or out (ADR-0082). The holder's registration counts as checked in
  * from their first ticket until their last check-in is undone, so lists and reports still work.
@@ -356,9 +368,13 @@ async function setTicketCheckIn(
     [access.organizationId, holder.registration_id],
   );
   if (!reg.rows[0]) throw notFound('Ticket');
-  if (action === 'check-in') refuseUnadmittable(reg.rows[0].status);
-  const t = await client.query<{ number: number; of: number; checked_in_at: Date | null }>(
-    `SELECT t.number, o.ticket_count AS of, t.checked_in_at
+  const t = await client.query<{
+    number: number;
+    of: number;
+    checked_in_at: Date | null;
+    voided_at: Date | null;
+  }>(
+    `SELECT t.number, o.ticket_count AS of, t.checked_in_at, t.voided_at
        FROM eventhub.admission_ticket t
        JOIN eventhub.ticket_order o ON o.id = t.order_id
       WHERE t.organization_id = $1 AND t.id = $2
@@ -366,6 +382,8 @@ async function setTicketCheckIn(
     [access.organizationId, ticketId],
   );
   const ticket = t.rows[0]!;
+  if (ticket.voided_at) throw ticketRefunded();
+  if (action === 'check-in') refuseUnadmittable(reg.rows[0].status);
   if (action === 'check-in' && ticket.checked_in_at) {
     throw new AppError('conflict', 'This ticket has already been used.', {
       details: { reason: 'already_checked_in' },
@@ -389,7 +407,7 @@ async function setTicketCheckIn(
         SET checked_in_at = CASE WHEN u.used = 0 THEN NULL ELSE coalesce(r.checked_in_at, now()) END,
             checked_in_by = CASE WHEN u.used = 0 THEN NULL ELSE coalesce(r.checked_in_by, $3) END
        FROM (SELECT count(checked_in_at) AS used FROM eventhub.admission_ticket
-              WHERE registration_id = $2) u
+              WHERE registration_id = $2 AND voided_at IS NULL) u
       WHERE r.organization_id = $1 AND r.id = $2
     RETURNING ${prefixed('r')}`,
     [access.organizationId, holder.registration_id, access.userId],
@@ -1694,10 +1712,12 @@ export function registrationRoutes(pool: Pool): AnyRoute[] {
                   ticket_number: number;
                   ticket_of: number;
                   ticket_checked_in_at: Date | null;
+                  ticket_refunded: boolean;
                 }
               >(
                 `SELECT ${prefixed('r')}, t.id AS ticket_id, t.number AS ticket_number,
-                        o.ticket_count AS ticket_of, t.checked_in_at AS ticket_checked_in_at
+                        o.ticket_count AS ticket_of, t.checked_in_at AS ticket_checked_in_at,
+                        t.voided_at IS NOT NULL AS ticket_refunded
                    FROM eventhub.admission_ticket t
                    JOIN eventhub.registration r ON r.id = t.registration_id
                    JOIN eventhub.ticket_order o ON o.id = t.order_id
@@ -1719,6 +1739,7 @@ export function registrationRoutes(pool: Pool): AnyRoute[] {
                           number: row.ticket_number,
                           of: row.ticket_of,
                           checkedInAt: row.ticket_checked_in_at?.toISOString() ?? null,
+                          refunded: row.ticket_refunded,
                         },
                       }
                     : {}),
@@ -1784,24 +1805,26 @@ export function registrationRoutes(pool: Pool): AnyRoute[] {
                   const current = await client.query<{
                     status: Status;
                     checked_in_at: Date | null;
+                    tickets: { total: number } | null;
                   }>(
-                    `SELECT status, checked_in_at FROM eventhub.registration
+                    `SELECT status, checked_in_at, eventhub.registration_ticket_counts(id) AS tickets FROM eventhub.registration
                       WHERE organization_id = $1 AND event_id = $2 AND personal_data_erased_at IS NULL AND id = $3 FOR UPDATE`,
                     [access.organizationId, params.eventId, params.registrationId],
                   );
                   const reg = current.rows[0];
                   if (!reg) throw notFound('Registration');
                   if (action === 'check-in') refuseUnadmittable(reg.status);
+                  if (reg.tickets?.total === 0) throw ticketRefunded();
                   // A ticket holder (ADR-0082) is checked in one ticket at a time: the next
                   // unused one, or undo the last one used.
                   const ticket = await client.query<{ id: string }>(
                     action === 'check-in'
                       ? `SELECT id FROM eventhub.admission_ticket
-                          WHERE organization_id = $1 AND registration_id = $2
+                          WHERE organization_id = $1 AND registration_id = $2 AND voided_at IS NULL
                           ORDER BY (checked_in_at IS NULL) DESC, number
                           LIMIT 1`
                       : `SELECT id FROM eventhub.admission_ticket
-                          WHERE organization_id = $1 AND registration_id = $2
+                          WHERE organization_id = $1 AND registration_id = $2 AND voided_at IS NULL
                           ORDER BY checked_in_at DESC NULLS LAST, number DESC
                           LIMIT 1`,
                     [access.organizationId, params.registrationId],

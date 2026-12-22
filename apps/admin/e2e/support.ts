@@ -564,3 +564,25 @@ export async function visitor(browser: Browser) {
   });
   return { context, page: await context.newPage() };
 }
+
+/** The latest refund asked for an order: what the payment provider would report about (ADR-0083). */
+export async function refundOf(
+  orderReference: string,
+): Promise<{ reference: string; providerRefundId: string; amount: number }> {
+  const { default: pg } = await import('pg');
+  const client = new pg.Client({ connectionString: process.env.E2E_FIXTURE_DATABASE_URL });
+  await client.connect();
+  try {
+    const { rows } = await client.query<{ reference: string; id: string; amount: string }>(
+      `SELECT f.reference, f.provider_refund_id AS id, f.amount_rupiah AS amount
+         FROM eventhub.ticket_refund f JOIN eventhub.ticket_order o ON o.id = f.order_id
+        WHERE o.reference = $1 ORDER BY f.requested_at DESC LIMIT 1`,
+      [orderReference],
+    );
+    const r = rows[0];
+    if (!r) throw new Error(`no refund for ${orderReference}`);
+    return { reference: r.reference, providerRefundId: r.id, amount: Number(r.amount) };
+  } finally {
+    await client.end();
+  }
+}

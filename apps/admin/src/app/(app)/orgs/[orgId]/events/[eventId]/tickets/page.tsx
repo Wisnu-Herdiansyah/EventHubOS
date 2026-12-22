@@ -4,6 +4,7 @@ import {
   AddTicketTypeForm,
   ArchiveTicketTypeForm,
   EditTicketTypeForm,
+  RefundOrderDialog,
   TurnOnSellingForm,
 } from '@/components/ticket-forms';
 import { Badge } from '@/components/ui/badge';
@@ -18,7 +19,13 @@ import { api, newIdempotencyKey, signInOn401, unwrap } from '@/lib/api';
 import type { components } from '@/lib/api-types';
 import { ApiError } from '@/lib/errors';
 import { can } from '@/lib/permissions';
-import { ORDER_STATUS_LABELS, ORDER_STATUS_TONES, parseOrderCursor, rupiah } from '@/lib/tickets';
+import {
+  ORDER_STATUS_LABELS,
+  ORDER_STATUS_TONES,
+  parseOrderCursor,
+  refundFailureText,
+  rupiah,
+} from '@/lib/tickets';
 import { formatInZone } from '@/lib/time';
 
 export const metadata: Metadata = { title: 'Tickets' };
@@ -32,6 +39,8 @@ const NOTICES: Record<string, string> = {
   selling: 'Ticket sales are on. Add ticket types, and buyers can order them on the event page.',
   saved: 'Ticket type saved.',
   archived: 'That ticket type is no longer sold. Orders already made are kept.',
+  refund:
+    'Refund sent to the payment provider. The tickets no longer work; the buyer gets an email when the provider confirms.',
 };
 
 /** Paid tickets for one event (ADR-0081): turning sales on, ticket types, and orders. */
@@ -90,6 +99,8 @@ export default async function TicketsPage({
   }
   const at = { organizationId: orgId, eventId };
   const canEdit = can(org.role, 'event.update') && evt.lifecycle !== 'archived';
+  // ADR-0083: money going back out is for Owners and billing admins.
+  const canRefund = can(org.role, 'billing.manage') && seller.refundsAvailable;
   const onSale = types.filter((t) => !t.archived);
   const base = `/orgs/${orgId}/events/${eventId}/tickets`;
 
@@ -247,6 +258,23 @@ export default async function TicketsPage({
                           Paid {rupiah(o.paidAmountRupiah)}
                         </span>
                       ) : null}
+                      {o.refund?.status === 'failed' ? (
+                        <span className="text-secondary text-sm">
+                          {refundFailureText(o.refund.failureReason)}
+                        </span>
+                      ) : null}
+                      {o.status === 'refund_pending' && o.refund && !o.refund.sent ? (
+                        <span className="text-secondary text-sm">
+                          The payment provider has not answered yet. Send it again.
+                        </span>
+                      ) : null}
+                      {o.refund &&
+                      o.refund.status !== 'failed' &&
+                      o.refund.platformFeeReturnedRupiah > 0 ? (
+                        <span className="text-secondary text-sm">
+                          {rupiah(o.refund.platformFeeReturnedRupiah)} of it from EventHub’s fee
+                        </span>
+                      ) : null}
                       {o.paidLate ? (
                         <span className="text-secondary text-sm">
                           Paid after the hold ended: check the count.
@@ -260,6 +288,30 @@ export default async function TicketsPage({
                   header: 'Ordered',
                   cell: (o) => formatInZone(o.createdAt, evt.timezone),
                 },
+                ...(canRefund
+                  ? [
+                      {
+                        key: 'actions',
+                        header: 'Actions',
+                        hideHeader: true,
+                        cell: (o: Order) => {
+                          const resume =
+                            o.status === 'refund_pending' && o.refund !== null && !o.refund.sent;
+                          return resume || o.status === 'paid' || o.status === 'needs_review' ? (
+                            <RefundOrderDialog
+                              {...at}
+                              idempotencyKey={newIdempotencyKey()}
+                              orderId={o.id}
+                              buyerName={o.buyerName}
+                              amount={rupiah(o.paidAmountRupiah ?? o.amountRupiah)}
+                              tickets={o.lines.reduce((n, l) => n + l.quantity, 0)}
+                              resume={resume}
+                            />
+                          ) : null;
+                        },
+                      },
+                    ]
+                  : []),
               ]}
             />
           )}

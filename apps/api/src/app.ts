@@ -84,7 +84,12 @@ export interface RouteFactoryDeps {
   ticketing?: TicketingSettings;
 }
 
-const NO_TICKETING: TicketingSettings = { gateway: null, platformFee: null, publicSiteUrl: null };
+const NO_TICKETING: TicketingSettings = {
+  gateway: null,
+  platformFee: null,
+  refundPlatformFee: null,
+  publicSiteUrl: null,
+};
 
 export function allRoutes(deps: RouteFactoryDeps): AnyRoute[] {
   return [

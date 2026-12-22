@@ -27,6 +27,7 @@ describe('email suppression policy (ADR-0043)', () => {
     for (const t of [
       'password_changed',
       'mfa_disabled',
+      'order_refunded',
       'registration_promoted',
       'registration_cancelled',
     ]) {

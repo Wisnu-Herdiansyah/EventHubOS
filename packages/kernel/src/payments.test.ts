@@ -17,6 +17,8 @@ paymentGatewayContract('in_memory', async () => {
     sellerAccountId: account.providerAccountId,
     webhookFor: (reference, outcome, sentAt) =>
       Promise.resolve(gateway.webhookFor(reference, outcome, sentAt)),
+    refundWebhookFor: (reference, outcome, sentAt) =>
+      Promise.resolve(gateway.refundWebhookFor(reference, outcome, sentAt)),
     forge: (body, sentAt) => gateway.forge(body, sentAt),
   };
 });

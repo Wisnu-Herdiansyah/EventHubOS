@@ -4,11 +4,13 @@ import { useActionState } from 'react';
 import {
   archiveTicketTypeAction,
   createTicketTypeAction,
+  refundOrderAction,
   turnOnSellingAction,
   updateTicketTypeAction,
 } from '@/app/actions/tickets';
 import { initialFormState } from '@/lib/errors';
 import { Field, FormMessage, SubmitButton } from './form';
+import { Dialog, DialogCancel } from './ui/dialog';
 
 interface At {
   organizationId: string;
@@ -157,5 +159,52 @@ export function ArchiveTicketTypeForm(props: At & { ticketTypeId: string; name: 
         Stop selling<span className="visually-hidden"> {props.name}</span>
       </SubmitButton>
     </form>
+  );
+}
+
+/**
+ * Refunds a whole order (ADR-0083), confirmed in a dialog because money goes back and tickets
+ * stop working. `resume`: an earlier refund never reached the provider; this sends that one.
+ */
+export function RefundOrderDialog(
+  props: At & {
+    orderId: string;
+    buyerName: string;
+    amount: string;
+    tickets: number;
+    resume: boolean;
+  },
+) {
+  const [state, action] = useActionState(refundOrderAction, initialFormState);
+  const verb = props.resume ? 'Send refund again' : 'Refund';
+  return (
+    <Dialog
+      trigger={{
+        label: (
+          <>
+            {verb}
+            <span className="visually-hidden"> {props.buyerName}’s order</span>
+          </>
+        ),
+        variant: 'danger-secondary',
+        size: 'sm',
+      }}
+      title={`Refund ${props.buyerName}’s order?`}
+      description={`${props.amount} goes back to the buyer: everything they paid. ${
+        props.tickets === 1 ? 'The ticket stops' : `All ${props.tickets} tickets stop`
+      } working at the door right away, even if already forwarded. When the payment provider confirms, the buyer gets an email and the seats go back on sale.`}
+    >
+      <form action={action} className="form" noValidate>
+        <FormMessage state={state} />
+        <Hidden {...props} />
+        <input type="hidden" name="orderId" value={props.orderId} />
+        <div className="cluster">
+          <SubmitButton variant="danger" pendingLabel="Refunding…">
+            Refund {props.amount}
+          </SubmitButton>
+          <DialogCancel>Keep order</DialogCancel>
+        </div>
+      </form>
+    </Dialog>
   );
 }
