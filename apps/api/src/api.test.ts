@@ -62,6 +62,7 @@ describe('OpenAPI contract', () => {
       'getRegistrationDetailsByLink',
       'logIn',
       'lookUpFeedbackLink',
+      'nameTicketGuest',
       'receiveEmailFeedback',
       'receivePaymentWebhook',
       'registerForEvent',

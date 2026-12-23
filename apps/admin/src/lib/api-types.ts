@@ -1287,6 +1287,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/public/orders/{reference}/guests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Give one ticket of a paid order to a guest, by the order’s reference (ADR-0085). The guest becomes an attendee and is emailed the ticket with a new QR code; the old code stops working. The buyer’s own address takes the ticket back. 409 once used, refunded, or closed. */
+        post: operations["nameTicketGuest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/webhooks/payments": {
         parameters: {
             query?: never;
@@ -2539,6 +2556,13 @@ export interface components {
                 approval: boolean;
             };
         };
+        PublicOrderTicket: {
+            number: number;
+            ticketType: string;
+            guest: boolean;
+            used: boolean;
+            canChangeGuest: boolean;
+        };
         PublicRegistrationRequest: {
             name: string;
             email: string;
@@ -2584,6 +2608,7 @@ export interface components {
             eventName: string;
             paymentUrl: string | null;
             expiresAt: string;
+            tickets: components["schemas"]["PublicOrderTicket"][];
         };
         PublishPageRequest: {
             expectedVersion: number;
@@ -2897,6 +2922,10 @@ export interface components {
         TicketCounts: {
             total: number;
             checkedIn: number;
+        };
+        TicketGuestResult: {
+            /** @enum {string} */
+            outcome: "named" | "renamed" | "unchanged";
         };
         TicketOrder: {
             id: string;
@@ -11127,6 +11156,113 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PublicTicketOrderStatus"];
+                };
+            };
+            /** @description Validation failed or Idempotency-Key missing */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthenticated, or invalid credentials on login */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden (missing permission or unverified email) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not found (also returned for resources in other organizations) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Idempotency-Key reused with a different payload */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error (generic body with correlation ID) */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    nameTicketGuest: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Correlation-Id"?: string;
+            };
+            path: {
+                reference: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    ticketNumber: number;
+                    name: string;
+                    email: string;
+                    /** @constant */
+                    guestConsent: true;
+                    website?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TicketGuestResult"];
                 };
             };
             /** @description Validation failed or Idempotency-Key missing */

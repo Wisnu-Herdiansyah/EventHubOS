@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
+import { TicketGuests } from '@/components/ticket-guests';
 import { rupiah } from '@/lib/format';
 import { ticketOrderStatus } from '@/lib/public-api';
 
@@ -22,7 +23,7 @@ const HEADLINE = {
 /**
  * Where a ticket order stands (ADR-0081): the payment page sends buyers back here. The
  * reference in the address is the only key; the page shows the state and amount, never the
- * buyer's name or address.
+ * buyer's name or address, nor a guest's (ADR-0085).
  */
 export default async function OrderStatusPage({ params }: { params: Params }) {
   const { reference } = await params;
@@ -58,6 +59,9 @@ export default async function OrderStatusPage({ params }: { params: Params }) {
           again from the event page.
         </p>
       )}
+      {order.status === 'paid' && order.tickets.length > 0 ? (
+        <TicketGuests reference={reference} tickets={order.tickets} />
+      ) : null}
     </main>
   );
 }

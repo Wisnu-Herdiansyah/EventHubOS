@@ -626,6 +626,14 @@ describe('ticket types and orders', () => {
       eventName: 'Fixture event',
       paymentUrl: null,
       expiresAt: expect.any(String),
+      // ADR-0085: who holds each, only as buyer or guest.
+      tickets: [1, 2].map((number) => ({
+        number,
+        ticketType: 'Regular',
+        guest: false,
+        used: false,
+        canChangeGuest: true,
+      })),
     });
     expect(status.body).not.toMatch(/Ayu|@example\.test/);
     expect(

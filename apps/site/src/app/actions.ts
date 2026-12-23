@@ -428,3 +428,78 @@ export async function orderTicketsAction(
     return { status: 'error', message: 'Something went wrong. Please try again.', values };
   }
 }
+
+/** What a ticket's guest form shows after a submit (ADR-0085). */
+export interface GuestState {
+  status: 'idle' | 'done' | 'error';
+  message?: string;
+  /** Errors by field: name, email, guestConsent. */
+  fields?: Record<string, string>;
+  values?: Record<string, string>;
+}
+
+const ORDER_REFERENCE = /^ord-[0-9a-f]{32}$/;
+const GUEST_FIELD = /^body\.(name|email|guestConsent)$/;
+
+/** Gives one ticket of an order to a guest (ADR-0085). The API applies every rule. */
+export async function nameGuestAction(
+  reference: string,
+  ticketNumber: number,
+  _prev: GuestState,
+  form: FormData,
+): Promise<GuestState> {
+  const values: Record<string, string> = { name: text(form, 'name'), email: text(form, 'email') };
+  if (!ORDER_REFERENCE.test(reference) || !Number.isInteger(ticketNumber)) {
+    return { status: 'error', message: 'This page is not available.' };
+  }
+  try {
+    const res = await fetch(`${siteConfig().apiUrl}/v1/public/orders/${reference}/guests`, {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'content-type': 'application/json', ...(await forwardedFor()) },
+      body: JSON.stringify({
+        ticketNumber,
+        name: values.name,
+        email: values.email,
+        guestConsent: form.get('guestConsent') === 'yes',
+        website: text(form, 'website'),
+      }),
+    });
+    const body = (await res.json().catch(() => ({}))) as {
+      outcome?: string;
+      error?: {
+        message?: string;
+        details?: { fields?: Array<{ path: string; message: string }> };
+      };
+    };
+    if (res.ok) {
+      return {
+        status: 'done',
+        message:
+          body.outcome === 'named'
+            ? `Ticket ${ticketNumber} is on its way to ${values.email}. Its earlier QR code no longer works.`
+            : body.outcome === 'renamed'
+              ? `The name on ticket ${ticketNumber} is changed. The QR code stays the same.`
+              : `Ticket ${ticketNumber} already belongs to this person. Nothing changed.`,
+      };
+    }
+    const fields: Record<string, string> = {};
+    for (const f of body.error?.details?.fields ?? []) {
+      const m = GUEST_FIELD.exec(f.path);
+      if (m) fields[m[1]!] ??= f.message;
+    }
+    if (Object.keys(fields).length > 0) {
+      return { status: 'error', message: 'Check the highlighted fields.', fields, values };
+    }
+    if (res.status === 429) {
+      return { status: 'error', message: 'Too many attempts. Please wait a minute.', values };
+    }
+    return {
+      status: 'error',
+      message: body.error?.message ?? 'This ticket cannot be changed right now.',
+      values,
+    };
+  } catch {
+    return { status: 'error', message: 'Something went wrong. Please try again.', values };
+  }
+}

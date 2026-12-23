@@ -62,6 +62,10 @@ const SYSTEM: Actor = { type: 'system', id: null };
 export const TICKETS_ISSUED = 'ticket_order.tickets_issued';
 /** Outbox: the buyer's money went back; the worker tells them (ADR-0083). */
 export const ORDER_REFUNDED = 'ticket_order.refunded';
+/** Outbox: a ticket went to a new holder (ADR-0085); the worker emails it to them. */
+export const TICKET_GUEST_NAMED = 'ticket_order.guest_named';
+/** Outbox: a guest's ticket no longer works (ADR-0085); the worker tells them. */
+export const TICKET_GUEST_WITHDRAWN = 'ticket_order.guest_withdrawn';
 
 const handle = z.string().regex(/^[a-z0-9]([a-z0-9-]{1,38}[a-z0-9])$/);
 const personName = z
@@ -243,6 +247,30 @@ const createdOrderSchema = z
   })
   .meta({ id: 'PublicTicketOrderCreated' });
 
+/** One ticket on the buyer's order page (ADR-0085): never the holder's name. */
+const orderTicketSchema = z
+  .object({
+    number: z.number().int(),
+    ticketType: z.string(),
+    /** Held by a guest the buyer named, not by the buyer. */
+    guest: z.boolean(),
+    used: z.boolean(),
+    canChangeGuest: z.boolean(),
+  })
+  .meta({ id: 'PublicOrderTicket' });
+
+/** ADR-0085: the buyer says who one ticket is for. Their own address takes it back. */
+const guestBody = z
+  .object({
+    ticketNumber: z.number().int().min(1).max(10),
+    name: personName,
+    email: emailSchema,
+    guestConsent: z.literal(true, 'Confirm that your guest agreed to this.'),
+    /** Honeypot: hidden from people, filled in by naive bots. Must be empty. */
+    website: z.string().max(200).optional(),
+  })
+  .strict();
+
 const orderStatusSchema = z
   .object({
     status: z.enum(['awaiting_payment', 'paid', 'expired', 'failed', 'refunded']),
@@ -252,6 +280,8 @@ const orderStatusSchema = z
     /** Only while it can still be paid. */
     paymentUrl: z.string().nullable(),
     expiresAt: z.string(),
+    /** Once issued, and until a refund is asked for (ADR-0085). */
+    tickets: z.array(orderTicketSchema),
   })
   .meta({ id: 'PublicTicketOrderStatus' });
 
@@ -529,6 +559,38 @@ async function eventRefunds(
 }
 
 /** Records what the provider said about a refund, and tells the buyer when it was made. */
+/** Why a ticket's guest cannot be changed (ADR-0085), by name_ticket_guest's outcome. */
+const GUEST_REFUSALS: Readonly<Record<string, string>> = {
+  refunded: 'This order was refunded, so its tickets no longer work.',
+  closed: 'Guests can no longer be changed for this event.',
+  used: 'This ticket has already been used.',
+  blocked: 'This ticket cannot be changed online. Ask the organizer.',
+  too_many: 'This ticket has changed hands too many times. Ask the organizer.',
+};
+
+/** Outbox: tell a guest that a ticket they were given no longer works (ADR-0085). */
+async function tellGuestWithdrawn(
+  client: PoolClient,
+  organizationId: string,
+  orderId: string,
+  registrationId: string,
+  correlationId: string,
+): Promise<void> {
+  await enqueueEvent(
+    client,
+    createDomainEvent({
+      eventType: TICKET_GUEST_WITHDRAWN,
+      schemaVersion: 1,
+      actor: SYSTEM,
+      organizationId,
+      aggregateType: 'ticket_order',
+      aggregateId: orderId,
+      correlationId,
+      payload: { registrationId },
+    }),
+  );
+}
+
 async function applyRefundEvent(
   pool: Pool,
   provider: string,
@@ -584,6 +646,19 @@ async function applyRefundEvent(
         payload: { orderId: r.out_order_id, refundId: r.out_refund_id },
       }),
     );
+    const guests = await client.query<{ out_registration_id: string }>(
+      'SELECT * FROM eventhub.order_guests($1, $2)',
+      [r.out_order_id, r.out_organization_id],
+    );
+    for (const g of guests.rows) {
+      await tellGuestWithdrawn(
+        client,
+        r.out_organization_id,
+        r.out_order_id,
+        g.out_registration_id,
+        correlationId,
+      );
+    }
   });
 }
 
@@ -1588,16 +1663,24 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
         response: { status: 200, schema: orderStatusSchema },
       },
       async handler({ params }) {
-        const { rows } = await withTransaction(pool, {}, (client) =>
-          client.query<{
+        const { rows, tickets } = await withTransaction(pool, {}, async (client) => {
+          const order = await client.query<{
             out_status: 'awaiting_payment' | 'paid' | 'expired' | 'failed' | 'refunded';
             out_amount: string;
             out_ticket_count: number;
             out_event_name: string;
             out_payment_url: string | null;
             out_expires_at: Date;
-          }>('SELECT * FROM eventhub.public_ticket_order_status($1)', [params.reference]),
-        );
+          }>('SELECT * FROM eventhub.public_ticket_order_status($1)', [params.reference]);
+          const held = await client.query<{
+            out_number: number;
+            out_ticket_type: string;
+            out_guest: boolean;
+            out_used: boolean;
+            out_can_change: boolean;
+          }>('SELECT * FROM eventhub.public_order_tickets($1)', [params.reference]);
+          return { rows: order.rows, tickets: held.rows };
+        });
         const r = rows[0];
         if (!r) throw notFound('Order');
         return {
@@ -1609,8 +1692,109 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
             eventName: r.out_event_name,
             paymentUrl: r.out_payment_url,
             expiresAt: r.out_expires_at.toISOString(),
+            tickets: tickets.map((t) => ({
+              number: t.out_number,
+              ticketType: t.out_ticket_type,
+              guest: t.out_guest,
+              used: t.out_used,
+              canChangeGuest: t.out_can_change,
+            })),
           },
         };
+      },
+    }),
+
+    definePublicRoute({
+      method: 'POST',
+      path: '/v1/public/orders/:reference/guests',
+      operationId: 'nameTicketGuest',
+      summary:
+        'Give one ticket of a paid order to a guest, by the order’s reference (ADR-0085). The guest becomes an attendee and is emailed the ticket with a new QR code; the old code stops working. The buyer’s own address takes the ticket back. 409 once used, refunded, or closed.',
+      tags: ['public'],
+      idempotent: false,
+      idempotencyExempt:
+        'Naming the person who already holds the ticket changes nothing and sends nothing.',
+      rateLimit: PUBLIC_ORDER_LIMIT,
+      schemas: {
+        params: z.object({ reference: orderReference }).strict(),
+        body: guestBody,
+        response: {
+          status: 200,
+          schema: z
+            .object({ outcome: z.enum(['named', 'renamed', 'unchanged']) })
+            .meta({ id: 'TicketGuestResult' }),
+        },
+      },
+      async handler({ params, body, correlationId }) {
+        if (body.website) throw notFound('Order');
+        const outcome = await withTransaction(pool, {}, async (client) => {
+          const { rows } = await client.query<{
+            out_outcome: string;
+            out_organization_id: string | null;
+            out_event_id: string | null;
+            out_order_id: string | null;
+            out_registration_id: string | null;
+            out_ticket_id: string | null;
+            out_withdrawn_registration_id: string | null;
+          }>('SELECT * FROM eventhub.name_ticket_guest($1, $2, $3, $4)', [
+            params.reference,
+            body.ticketNumber,
+            body.name,
+            body.email,
+          ]);
+          const r = rows[0]!;
+          if (r.out_outcome !== 'named' && r.out_outcome !== 'renamed') return r.out_outcome;
+          const organizationId = r.out_organization_id!;
+          await setTenantContext(client, organizationId);
+          await audit(
+            client,
+            organizationId,
+            SYSTEM,
+            `ticket_order.guest_${r.out_outcome}`,
+            'ticket_order',
+            r.out_order_id!,
+            correlationId,
+            {
+              eventId: r.out_event_id,
+              ticketNumber: body.ticketNumber,
+              registrationId: r.out_registration_id,
+              ...(r.out_withdrawn_registration_id
+                ? { previousRegistrationId: r.out_withdrawn_registration_id }
+                : {}),
+              source: 'public_site',
+            },
+          );
+          if (r.out_outcome === 'renamed') return r.out_outcome;
+          await enqueueEvent(
+            client,
+            createDomainEvent({
+              eventType: TICKET_GUEST_NAMED,
+              schemaVersion: 1,
+              actor: SYSTEM,
+              organizationId,
+              aggregateType: 'ticket_order',
+              aggregateId: r.out_order_id!,
+              correlationId,
+              payload: { ticketId: r.out_ticket_id },
+            }),
+          );
+          if (r.out_withdrawn_registration_id) {
+            await tellGuestWithdrawn(
+              client,
+              organizationId,
+              r.out_order_id!,
+              r.out_withdrawn_registration_id,
+              correlationId,
+            );
+          }
+          return r.out_outcome;
+        });
+        if (outcome === 'named' || outcome === 'renamed' || outcome === 'unchanged') {
+          return { status: 200, body: { outcome } };
+        }
+        const refusal = GUEST_REFUSALS[outcome];
+        if (!refusal) throw notFound('Ticket');
+        throw new AppError('conflict', refusal, { details: { reason: `ticket_${outcome}` } });
       },
     }),
 

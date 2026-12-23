@@ -27,6 +27,9 @@ const CLASSES: Readonly<Record<string, EmailClass>> = {
   organization_security_changed: 'transactional',
   // ADR-0083: their money and tickets changed.
   order_refunded: 'transactional',
+  // ADR-0085: a ticket was given to them, or taken back.
+  guest_ticket: 'transactional',
+  guest_ticket_withdrawn: 'transactional',
   registration_promoted: 'transactional',
   registration_cancelled: 'transactional',
   registration_waitlist_left: 'transactional',

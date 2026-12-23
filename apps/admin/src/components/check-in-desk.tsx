@@ -288,7 +288,7 @@ export function CheckInDesk(props: {
                 </span>
                 {a.tickets?.total === 0 ? (
                   <Badge tone="danger" dot>
-                    Tickets refunded
+                    No tickets left
                   </Badge>
                 ) : a.tickets ? (
                   <>

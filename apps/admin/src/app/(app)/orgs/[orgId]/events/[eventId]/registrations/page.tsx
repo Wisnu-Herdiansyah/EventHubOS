@@ -372,7 +372,7 @@ export default async function RegistrationsPage({
                         {r.tickets ? (
                           <span className="text-secondary">
                             {r.tickets.total === 0
-                              ? 'Tickets refunded'
+                              ? 'No tickets left'
                               : `${r.tickets.total} paid ${r.tickets.total === 1 ? 'ticket' : 'tickets'}`}
                             {r.tickets.checkedIn > 0 ? `, ${r.tickets.checkedIn} used` : ''}
                           </span>
