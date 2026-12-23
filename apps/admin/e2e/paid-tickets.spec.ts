@@ -6,6 +6,7 @@ import {
   apiCall,
   axeScan,
   expectAccessible,
+  joinAs,
   mailMessage,
   publishedEvent,
   refundOf,
@@ -372,4 +373,54 @@ test('a buyer’s details leave an order after five years, the amount stays (ADR
 
   await page.goto(`/orgs/${t.orgId}/settings`);
   await expect(page.getByText('Ticket orders are separate', { exact: false })).toBeVisible();
+});
+
+test('a billing admin finds an order and refunds it, without the attendee list (ADR-0087)', async ({
+  page,
+}) => {
+  const t = await publishedEvent('billing-refund');
+  const org = `/v1/organizations/${t.orgId}`;
+  await apiCall('POST', `${org}/payments/seller-account`, {}, t.owner.token);
+  const type = await apiCall<{ id: string }>(
+    'POST',
+    `${org}/events/${t.eventId}/ticket-types`,
+    { name: 'Regular', priceRupiah: 150_000, quantity: 5 },
+    t.owner.token,
+  );
+  const o = await apiCall<{ reference: string; paymentUrl: string }>(
+    'POST',
+    `/v1/public/sites/${t.handle}/events/${t.slug}/orders`,
+    {
+      checkoutKey: randomUUID(),
+      name: 'Ayu Lestari',
+      email: uniqueEmail('billing-buyer'),
+      privacyConsent: true,
+      lines: [{ ticketTypeId: type.id, quantity: 1 }],
+    },
+    t.owner.token,
+  );
+  await providerReports('paid', o.reference, o.paymentUrl.split('/').pop() ?? '', 150_000);
+  const billing = await joinAs(t.owner.token, t.orgId, 'billing-refunder', 'billing_admin');
+
+  await signIn(page, billing.email);
+  await page.goto(`/orgs/${t.orgId}/events/${t.eventId}`);
+  await expect(page.getByRole('button', { name: 'Cancel event' })).toHaveCount(0);
+  await expectAccessible(page);
+  await page.getByRole('main').getByRole('link', { name: 'Tickets', exact: true }).click();
+  const orders = page.getByRole('table', { name: 'Orders' });
+  await expect(orders).toContainText('Ayu Lestari');
+  await expect(page.getByRole('button', { name: 'Add ticket type' })).toHaveCount(0);
+  await expectAccessible(page);
+  await orders.getByRole('button', { name: /^Refund/ }).click();
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: /^Refund/ })
+    .click();
+  await expect(orders).toContainText('Refund under way');
+
+  // Attendees stay out of reach: counts only.
+  await page.goto(`/orgs/${t.orgId}/events/${t.eventId}/registrations`);
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+  await expect(page.getByRole('main')).not.toContainText('Ayu Lestari');
+  await expectAccessible(page);
 });

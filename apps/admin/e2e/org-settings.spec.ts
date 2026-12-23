@@ -114,11 +114,11 @@ test('each role sees exactly the settings it may change', async ({ page }) => {
   await expect(adminBilling.getByRole('button')).toHaveCount(0);
   await signOut(page);
 
-  // Billing admin: billing editable, profile read-only; the organization page works without
-  // event access and links to Settings but not Team.
+  // Billing admin: billing editable, profile read-only; the organization page shows
+  // events (ADR-0087) without creating them, and links to Settings but not Team.
   await signIn(page, billingAdmin.email);
   await page.getByRole('main').getByRole('link', { name: 'Roles Org', exact: true }).click();
-  await expect(page.getByText('Events are not part of your role')).toBeVisible();
+  await expect(page.getByText('Events created by your team will appear here.')).toBeVisible();
   await expect(page.getByRole('link', { name: 'Team', exact: true })).toHaveCount(0);
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
   await expect(section(page, 'Profile').getByRole('button')).toHaveCount(0);

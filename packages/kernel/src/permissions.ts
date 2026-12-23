@@ -7,7 +7,7 @@
  * Changing this file requires bumping PERMISSION_CATALOG_VERSION and updating the matrix test.
  */
 
-export const PERMISSION_CATALOG_VERSION = 2;
+export const PERMISSION_CATALOG_VERSION = 3;
 
 export const PERMISSIONS = [
   'organization.read',
@@ -32,6 +32,8 @@ export const PERMISSIONS = [
   'attendee.checkin',
   'communication.send',
   'report.read',
+  /** Ticket orders with the buyer's name and email (ADR-0087, catalog v3). */
+  'order.read',
   'billing.read',
   'billing.manage',
   'audit.read',
@@ -64,7 +66,14 @@ const ROLE_PERMISSIONS: Readonly<Record<Role, ReadonlySet<Permission>>> = {
     'organization.delete_request',
     'billing.manage',
   ),
-  billing_admin: new Set<Permission>(['organization.read', 'billing.read', 'billing.manage']),
+  // ADR-0087: sees events and their orders to refund them, but never the attendee list.
+  billing_admin: new Set<Permission>([
+    'organization.read',
+    'event.read',
+    'order.read',
+    'billing.read',
+    'billing.manage',
+  ]),
   event_manager: new Set<Permission>([
     'organization.read',
     'event.read',
@@ -77,6 +86,7 @@ const ROLE_PERMISSIONS: Readonly<Record<Role, ReadonlySet<Permission>>> = {
     'registration.manage',
     'communication.send',
     'report.read',
+    'order.read',
   ]),
   content_editor: new Set<Permission>([
     'organization.read',
@@ -91,6 +101,7 @@ const ROLE_PERMISSIONS: Readonly<Record<Role, ReadonlySet<Permission>>> = {
     'registration.export_pii',
     'attendee.checkin',
     'report.read',
+    'order.read',
   ]),
   analyst: new Set<Permission>(['organization.read', 'event.read', 'report.read']),
   viewer: new Set<Permission>(['organization.read', 'event.read']),

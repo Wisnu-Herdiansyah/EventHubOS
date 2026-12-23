@@ -1153,9 +1153,9 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
       path: '/v1/organizations/:organizationId/events/:eventId/orders',
       operationId: 'listTicketOrders',
       summary:
-        'An event’s ticket orders, newest first, one page at a time (as ADR-0080). Buyer names and addresses are personal data: registration.manage.',
+        'An event’s ticket orders, newest first, one page at a time (as ADR-0080). Buyer names and addresses are personal data: order.read.',
       tags: ['ticketing'],
-      requires: 'registration.manage',
+      requires: 'order.read',
       idempotent: false,
       schemas: {
         params: eventParams,
@@ -1178,7 +1178,7 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
           pool,
           principal,
           params.organizationId,
-          'registration.manage',
+          'order.read',
           async (client, access) => {
             const ev = await client.query(
               'SELECT 1 FROM eventhub.event WHERE organization_id = $1 AND id = $2',

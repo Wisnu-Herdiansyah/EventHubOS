@@ -86,7 +86,7 @@ export default async function TicketsPage({
         .then(unwrap)
         .then((r) => r.data),
     ]);
-    if (can(org.role, 'registration.manage')) {
+    if (can(org.role, 'order.read')) {
       const page = unwrap(
         await client.GET('/v1/organizations/{organizationId}/events/{eventId}/orders', {
           params: { path, query: { limit: PAGE_SIZE, ...(cursor ? { cursor } : {}) } },

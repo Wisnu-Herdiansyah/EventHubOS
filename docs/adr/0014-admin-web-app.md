@@ -83,7 +83,8 @@ refused. The UI explains this in plain language (`version_conflict`) and keeps t
 values. Clearing an optional field (legal name, both billing fields) stores `null`.
 
 Billing admins lack `event.read`. The organization page therefore loads events only for roles
-that can read them. It previously failed for Billing admins.
+that can read them. It previously failed for Billing admins. (Since ADR-0087
+they have `event.read`; the check stays for any role without it.)
 
 ## Audit log viewer (fourth slice)
 

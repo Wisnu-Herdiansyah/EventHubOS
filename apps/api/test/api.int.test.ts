@@ -476,7 +476,7 @@ describe('role permissions through the API (deny by default)', () => {
     ['registration_manager', { read: 200, create: 403 }],
     ['analyst', { read: 200, create: 403 }],
     ['viewer', { read: 200, create: 403 }],
-    ['billing_admin', { read: 403, create: 403 }],
+    ['billing_admin', { read: 200, create: 403 }],
   ];
 
   it.each(cases)('%s', async (role, expected) => {

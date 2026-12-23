@@ -44,7 +44,7 @@ export default async function OrganizationPage({
         params: { path: { organizationId: orgId } },
       }),
     );
-    // Some roles (e.g. Billing admin) may not read events; don't ask the API for what it will refuse.
+    // A role without event access gets the page without events; don't ask the API for what it will refuse.
     if (can(org.role, 'event.read')) {
       // The figures above the table describe the organization; the table shows the filters.
       [events, page] = await Promise.all([
