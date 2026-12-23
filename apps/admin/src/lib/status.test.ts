@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { ROLES, roleRequiresMfa } from '@eventhub/kernel';
 import { barPercent } from '../components/ui/chart';
 import {
   adminsWithoutTwoStep,
   invitationStatus,
   lifecycleCounts,
   lifecycleStatus,
+  peopleWhoNeedTwoStep,
   remindedRecently,
   twoStepStatus,
 } from './status';
@@ -56,21 +58,29 @@ describe('barPercent', () => {
 });
 
 describe('two-step verification on the Team page (ADR-0025)', () => {
-  it('marks Owners and Admins held out by the requirement', () => {
+  it('marks the people held out by the requirement', () => {
     expect(twoStepStatus(true, 'owner', true)).toEqual({ label: 'On', tone: 'success' });
     expect(twoStepStatus(false, 'admin', true)).toEqual({ label: 'Needed', tone: 'danger' });
     expect(twoStepStatus(false, 'owner', false)).toEqual({ label: 'Off', tone: 'neutral' });
     expect(twoStepStatus(false, 'viewer', true)).toEqual({ label: 'Off', tone: 'neutral' });
+    // The same roles as the rule the API enforces.
+    for (const role of ROLES) {
+      const held = twoStepStatus(false, role, true).label === 'Needed';
+      expect(held, role).toBe(roleRequiresMfa(role, true));
+    }
   });
-  it('counts only Owners and Admins known to be without it', () => {
+  it('counts only Owners, Admins and Billing admins known to be without it', () => {
     const list = [
       { role: 'owner', twoStepEnabled: true },
       { role: 'admin', twoStepEnabled: false },
       { role: 'owner', twoStepEnabled: false },
       { role: 'viewer', twoStepEnabled: false },
       { role: 'admin' },
+      { role: 'billing_admin', twoStepEnabled: false },
     ];
-    expect(adminsWithoutTwoStep(list)).toEqual([list[1], list[2]]);
+    expect(adminsWithoutTwoStep(list)).toEqual([list[1], list[2], list[5]]);
+    expect(peopleWhoNeedTwoStep(1)).toBe('1 Owner, Admin or Billing admin');
+    expect(peopleWhoNeedTwoStep(3)).toBe('3 Owners, Admins and Billing admins');
   });
 });
 

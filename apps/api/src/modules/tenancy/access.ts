@@ -24,7 +24,7 @@ export interface OrganizationAccess {
   role: AccessRole;
   /** When the caller's support access ends; null for members. */
   supportUntil: Date | null;
-  /** The organization requires two-step verification for Owners and Admins (ADR-0024). */
+  /** The organization requires two-step verification for Owners, Admins and Billing admins (ADR-0024). */
   requireMfaForAdmins: boolean;
   /** The caller's role is covered by that requirement and the caller has not set it up. */
   mfaBlocked: boolean;
@@ -44,7 +44,7 @@ export interface OrganizationAccessOptions {
  *  2. look up an *active* membership for the URL locator — the URL value is never trusted as
  *     authorization evidence; a non-member gets the same 404 as a non-existent organization;
  *  3. deny by default unless the role explicitly grants `permission` (403 for members);
- *  4. if the organization requires two-step verification for Owners and Admins, deny those
+ *  4. if the organization requires two-step verification for Owners, Admins and Billing admins, deny those
  *     roles until they have set it up (403 mfa_required), unless the route opts out to explain;
  *  5. deny anyone who has a new version of EventHub's Terms or Privacy Policy to accept
  *     (403 legal_acceptance_required, ADR-0075) until they accept it; routes outside an
@@ -104,7 +104,7 @@ export async function withOrganization<T>(
     if (mfaBlocked && !options.allowMfaBlocked) {
       throw new AppError(
         'forbidden',
-        'This organization requires two-step verification for Owners and Admins. Turn it on in your account to continue.',
+        'This organization requires two-step verification for Owners, Admins and Billing admins. Turn it on in your account to continue.',
         { details: { reason: 'mfa_required' } },
       );
     }

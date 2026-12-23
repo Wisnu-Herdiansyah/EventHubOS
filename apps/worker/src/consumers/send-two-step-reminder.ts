@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { EmailSender } from '@eventhub/kernel';
+import { roleRequiresMfa, type EmailSender } from '@eventhub/kernel';
 import type { EventConsumer } from './consumer.ts';
 
 export const TWO_STEP_REMINDER_SENT = 'membership.two_step_reminder_sent';
@@ -40,7 +40,7 @@ export function sendTwoStepReminderConsumer(
         );
         asker = a.rows[0]?.out_email ?? asker;
       }
-      const blocked = r.out_required && (r.out_role === 'owner' || r.out_role === 'admin');
+      const blocked = roleRequiresMfa(r.out_role, r.out_required);
       await sender.send({
         messageId: event.eventId,
         to: r.out_email,
@@ -51,7 +51,7 @@ export function sendTwoStepReminderConsumer(
           `which you use with ${r.out_display_name}.`,
           '',
           blocked
-            ? `${r.out_display_name} requires it for Owners and Admins: until it is on, you can't open the organization's events, team or settings.`
+            ? `${r.out_display_name} requires it for Owners, Admins and Billing admins: until it is on, you can't open the organization's events or settings.`
             : 'It protects the organization if your password is ever stolen: signing in will also need a code from your phone.',
           '',
           `Turn it on (takes a minute with an authenticator app): ${options.appBaseUrl}/account#two-step-heading`,

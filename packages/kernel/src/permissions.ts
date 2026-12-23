@@ -150,9 +150,10 @@ export function canAssignRole(actorRole: unknown, targetRole: unknown): boolean 
 
 /**
  * ADR-0024: roles that must have two-step verification when the organization requires it.
- * These are the roles that can change membership, settings and security posture.
+ * These are the roles that can change membership, settings and security posture, or send money
+ * back and see buyers (Billing admin, ADR-0088).
  */
-export const MFA_ENFORCED_ROLES: readonly Role[] = ['owner', 'admin'];
+export const MFA_ENFORCED_ROLES: readonly Role[] = ['owner', 'admin', 'billing_admin'];
 
 export function roleRequiresMfa(role: unknown, organizationRequiresMfa: boolean): boolean {
   return organizationRequiresMfa && isRole(role) && MFA_ENFORCED_ROLES.includes(role);

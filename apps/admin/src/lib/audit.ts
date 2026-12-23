@@ -90,8 +90,8 @@ export function describeAuditEvent(
       const mfaLine =
         typeof m.requireMfaForAdmins === 'boolean'
           ? m.requireMfaForAdmins
-            ? 'Required two-step verification for Owners and Admins'
-            : 'Stopped requiring two-step verification for Owners and Admins'
+            ? 'Required two-step verification for administrator roles'
+            : 'Stopped requiring two-step verification for administrator roles'
           : null;
       if (mfaLine && fields.length === 0) return { summary: mfaLine, details: [] };
       return {

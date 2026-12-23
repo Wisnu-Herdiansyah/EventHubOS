@@ -9,11 +9,12 @@ import {
   createTestPools,
   type FixtureUser,
 } from '@eventhub/db/testing';
+import { InMemoryPaymentGateway } from '@eventhub/kernel';
 import { Argon2idPasswordHasher } from '../src/adapters/argon2id-password-hasher.ts';
 import { buildApp } from '../src/app.ts';
 import { DatabaseSessionAuthenticator } from '../src/modules/identity/authenticator.ts';
 
-/** Requiring two-step verification for Owners and Admins (ADR-0024), on the real schema. */
+/** Requiring two-step verification for Owners, Admins and Billing admins (ADR-0024, ADR-0088), on the real schema. */
 const pools = createTestPools();
 let app: FastifyInstance;
 
@@ -26,6 +27,13 @@ beforeAll(async () => {
     logger: false,
     validateResponses: true,
     rateLimitPerMinute: 10_000,
+    // Refunds on, so a refused refund is refused by the two-step rule and not by configuration.
+    ticketing: {
+      gateway: new InMemoryPaymentGateway('in-memory-gateway-test-signing-key-0088'),
+      platformFee: { basisPoints: 250, flatRupiahPerTicket: 1_000 },
+      refundPlatformFee: 'return',
+      publicSiteUrl: 'http://{org}.localhost:3001',
+    },
   });
 });
 afterAll(async () => {
@@ -70,7 +78,7 @@ async function setup() {
   return { owner, orgId, eventId, orgUrl, member, get, patchOrg };
 }
 
-describe('require two-step verification for Owners and Admins', () => {
+describe('require two-step verification for Owners, Admins and Billing admins', () => {
   it('is off by default and reported on the organization', async () => {
     const t = await setup();
     const org = (await t.get('', t.owner)).json();
@@ -161,6 +169,41 @@ describe('require two-step verification for Owners and Admins', () => {
     const off = await t.patchOrg({ requireMfaForAdmins: false });
     expect(off.statusCode).toBe(200);
     expect((await t.get('/events', owner2)).statusCode).toBe(200);
+  });
+
+  it('blocks Billing admins too, from events, orders and money (ADR-0088)', async () => {
+    const t = await setup();
+    const billing = await t.member('billing_admin');
+    const orders = `/events/${t.eventId}/orders`;
+    expect((await t.get(orders, billing)).statusCode).toBe(200);
+    expect((await t.patchOrg({ requireMfaForAdmins: true })).statusCode).toBe(200);
+
+    for (const path of ['/events', orders, '/payments/seller-account']) {
+      const res = await t.get(path, billing);
+      expect(res.statusCode, path).toBe(403);
+      expect(res.json().error.details.reason).toBe('mfa_required');
+    }
+    expect((await t.get('', billing)).json().mfaSetupRequired).toBe(true);
+    const contact = { billingContact: { name: 'Taken over', email: 'x@example.test' } };
+    const write = await t.patchOrg(contact, billing);
+    expect(write.json().error.details.reason).toBe('mfa_required');
+    const refund = await app.inject({
+      method: 'POST',
+      url: `${t.orgUrl}${orders}/${randomUUID()}/refund`,
+      headers: { ...auth(billing), ...idem() },
+      payload: {},
+    });
+    expect(refund.statusCode, refund.body).toBe(403);
+    expect(refund.json().error.details.reason).toBe('mfa_required');
+
+    // A setup that was started but not confirmed does not count; a finished one does.
+    await withMfa(billing, 'pending');
+    expect((await t.get(orders, billing)).statusCode).toBe(403);
+    await pools.migrator.query(
+      `UPDATE eventhub.auth_mfa_factor SET status = 'active', activated_at = now() WHERE user_id = $1`,
+      [billing.id],
+    );
+    expect((await t.get(orders, billing)).statusCode).toBe(200);
   });
 
   it('is audited with the new value', async () => {

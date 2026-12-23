@@ -174,7 +174,7 @@ describe('describeAuditEvent', () => {
       requireMfaForAdmins: true,
     });
     expect(describeAuditEvent(on, names)).toEqual({
-      summary: 'Required two-step verification for Owners and Admins',
+      summary: 'Required two-step verification for administrator roles',
       details: [],
     });
     const offWithName = record('organization.updated', {
@@ -183,7 +183,7 @@ describe('describeAuditEvent', () => {
     });
     expect(describeAuditEvent(offWithName, names)).toEqual({
       summary: "Changed the organization's name",
-      details: ['Stopped requiring two-step verification for Owners and Admins.'],
+      details: ['Stopped requiring two-step verification for administrator roles.'],
     });
     // A non-boolean value is not trusted.
     const odd = record('organization.updated', {

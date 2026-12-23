@@ -25,6 +25,7 @@ import {
   adminsWithoutTwoStep,
   invitationStatus,
   remindedRecently,
+  peopleWhoNeedTwoStep,
   twoStepStatus,
 } from '@/lib/status';
 import { formatInZone } from '@/lib/time';
@@ -38,8 +39,6 @@ const NOTICES: Record<string, string> = {
   member_removed: 'Member removed. Their access has ended.',
   invitation_revoked: 'Invitation revoked. Its link no longer works.',
 };
-
-const countPeople = (n: number) => (n === 1 ? '1 Owner or Admin' : `${n} Owners and Admins`);
 
 export default async function TeamPage({
   params,
@@ -121,12 +120,13 @@ export default async function TeamPage({
             <Notice tone={org.requireMfaForAdmins ? 'warning' : 'info'} role={null}>
               {org.requireMfaForAdmins ? (
                 <>
-                  {countPeople(withoutTwoStep.length)} can’t open this organization until they set
-                  up two-step verification: {withoutTwoStep.map((m) => m.email).join(', ')}.
+                  {peopleWhoNeedTwoStep(withoutTwoStep.length)} can’t open this organization until
+                  they set up two-step verification: {withoutTwoStep.map((m) => m.email).join(', ')}
+                  .
                 </>
               ) : (
                 <>
-                  {countPeople(withoutTwoStep.length)}{' '}
+                  {peopleWhoNeedTwoStep(withoutTwoStep.length)}{' '}
                   {withoutTwoStep.length === 1 ? 'doesn’t' : 'don’t'} use two-step verification yet:{' '}
                   {withoutTwoStep.map((m) => m.email).join(', ')}. If you{' '}
                   <Link href={`/orgs/${orgId}/settings#security-heading`}>require it</Link>, they

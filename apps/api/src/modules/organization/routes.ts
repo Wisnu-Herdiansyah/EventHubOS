@@ -108,12 +108,12 @@ const organizationSchema = z
     version: z.number().int(),
     /** Public site handle (ADR-0021); null until chosen. */
     publicHandle: z.string().nullable(),
-    /** Owners and Admins must use two-step verification to work in this organization (ADR-0024). */
+    /** Owners, Admins and Billing admins must use two-step verification to work here (ADR-0024, ADR-0088). */
     requireMfaForAdmins: z.boolean(),
     /** Months attendee personal data is kept after an event ends (ADR-0074). */
     attendeeRetentionMonths: attendeeRetentionMonths,
     /**
-     * True when the caller is an Owner or Admin who must set up two-step verification before
+     * True when the caller is an Owner, Admin or Billing admin who must set up two-step verification before
      * anything else in this organization is available to them.
      */
     mfaSetupRequired: z.boolean(),

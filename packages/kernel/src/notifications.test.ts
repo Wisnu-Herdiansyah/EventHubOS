@@ -24,6 +24,7 @@ describe('notification catalog (ADR-0049)', () => {
   it('lists the security notices each role gets regardless of settings', () => {
     expect(mandatoryNoticesFor('owner')).toEqual([...MANDATORY_NOTICES]);
     expect(mandatoryNoticesFor('admin')).toEqual(['two_step_reminder']);
+    expect(mandatoryNoticesFor('billing_admin')).toEqual(['two_step_reminder']);
     expect(mandatoryNoticesFor('viewer')).toEqual([]);
     expect(mandatoryNoticesFor('support')).toEqual([]);
   });

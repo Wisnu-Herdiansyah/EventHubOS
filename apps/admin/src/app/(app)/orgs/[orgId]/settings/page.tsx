@@ -20,7 +20,7 @@ import { LOCALES, ROLE_LABELS, timeZones } from '@/lib/options';
 import { adminConfig } from '@/lib/config';
 import { settingsAbilities } from '@/lib/permissions';
 import { publicSiteExample, publicSiteUrl } from '@/lib/public-url';
-import { adminsWithoutTwoStep } from '@/lib/status';
+import { adminsWithoutTwoStep, peopleWhoNeedTwoStep } from '@/lib/status';
 
 export const metadata: Metadata = { title: 'Organization settings' };
 
@@ -203,10 +203,8 @@ export default async function OrganizationSettingsPage({
               />
               {withoutTwoStep.length > 0 ? (
                 <p className="field__hint">
-                  {withoutTwoStep.length === 1
-                    ? '1 Owner or Admin doesn’t'
-                    : `${withoutTwoStep.length} Owners and Admins don’t`}{' '}
-                  use two-step verification yet.{' '}
+                  {peopleWhoNeedTwoStep(withoutTwoStep.length)}{' '}
+                  {withoutTwoStep.length === 1 ? 'doesn’t' : 'don’t'} use two-step verification yet.{' '}
                   <Link href={`/orgs/${orgId}/team`}>See who on the Team page</Link>.
                 </p>
               ) : null}
@@ -256,7 +254,11 @@ export default async function OrganizationSettingsPage({
             <Card
               title="Email notifications"
               titleId="notifications-heading"
-              description="Your own choices for this organization. Other people choose for themselves."
+              description={
+                notices.settings.length > 0
+                  ? 'Your own choices for this organization. Other people choose for themselves.'
+                  : 'The emails your role gets for this organization.'
+              }
             >
               <div className="stack">
                 {notices.settings.some((n) => n.kind === 'data_download') ? (

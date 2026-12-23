@@ -4,6 +4,7 @@
 - Date: 2026-11-09
 - Builds on: ADR-0022 (two-step verification), ADR-0012 (organization settings)
 - Threat model: T46–T47
+- Amended by: ADR-0088 (Billing admins are covered too)
 
 ## Decision
 

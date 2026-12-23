@@ -13,7 +13,7 @@ export const metadata: Metadata = { title: 'Two-step verification required' };
 const UUID = /^[0-9a-f-]{36}$/i;
 
 /**
- * ADR-0024: an Owner or Admin of an organization that requires two-step verification, who has not
+ * ADR-0024: an Owner, Admin or Billing admin of an organization that requires two-step verification, who has not
  * set it up, lands here instead of on the organization's pages. The API enforces the rule; this
  * page only explains it and points to the account page.
  */
@@ -54,7 +54,7 @@ export default async function TwoStepRequiredPage({
           icon="lock"
           headingLevel={2}
           title="Set up two-step verification to continue"
-          description={`${org.displayName} requires two-step verification for Owners and Admins. As ${role === 'Owner' ? 'an Owner' : 'an Admin'}, your access to its events, team and settings is paused until it is on. It takes a minute with an authenticator app.`}
+          description={`${org.displayName} requires two-step verification for Owners, Admins and Billing admins. As ${org.role === 'billing_admin' ? 'a' : 'an'} ${role}, your access to the organization is paused until it is on. It takes a minute with an authenticator app.`}
           action={
             <div className="cluster">
               <ButtonLink href="/account#two-step-heading" variant="primary" icon="lock">

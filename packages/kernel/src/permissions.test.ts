@@ -154,9 +154,9 @@ describe('canAssignRole', () => {
 });
 
 describe('roleRequiresMfa', () => {
-  it('applies only to Owners and Admins, and only when the organization requires it', () => {
+  it('applies only to Owners, Admins and Billing admins, and only when the organization requires it', () => {
     const enforced = ROLES.filter((r) => roleRequiresMfa(r, true));
-    expect(enforced).toEqual(['owner', 'admin']);
+    expect(enforced).toEqual(['owner', 'admin', 'billing_admin']);
     for (const r of ROLES) expect(roleRequiresMfa(r, false)).toBe(false);
   });
 
