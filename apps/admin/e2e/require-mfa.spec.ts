@@ -21,6 +21,7 @@ test('an Owner requires two-step verification; an Admin without it is held at an
   await createEventViaApi(owner.token, orgId);
   const admin = await joinAs(owner.token, orgId, 'require-mfa-admin', 'admin');
   const manager = await joinAs(owner.token, orgId, 'require-mfa-manager', 'event_manager');
+  const billing = await joinAs(owner.token, orgId, 'require-mfa-billing', 'billing_admin');
 
   // Without two-step verification of their own, the Owner cannot require it.
   await signIn(page, owner.email);
@@ -28,7 +29,7 @@ test('an Owner requires two-step verification; an Admin without it is held at an
   const security = page.getByRole('region', { name: 'Security', exact: true });
   await expect(security).toContainText('You don’t use two-step verification yet.');
   const box = security.getByRole('checkbox', {
-    name: 'Require two-step verification for Owners and Admins',
+    name: 'Require two-step verification for Owners, Admins and Billing admins',
   });
   await expect(box).not.toBeChecked();
   await box.check();
@@ -47,13 +48,13 @@ test('an Owner requires two-step verification; an Admin without it is held at an
   await box.check();
   await security.getByRole('button', { name: 'Save security settings' }).click();
   await expect(
-    page.getByText('Two-step verification is now required for Owners and Admins.'),
+    page.getByText('Two-step verification is now required for Owners, Admins and Billing admins.'),
   ).toBeVisible();
   await page.reload();
   await expect(box).toBeChecked();
   await page.goto(`/orgs/${orgId}/audit`);
   await expect(page.getByRole('main')).toContainText(
-    'Required two-step verification for Owners and Admins',
+    'Required two-step verification for administrator roles',
   );
   await signOut(page);
 
@@ -67,7 +68,7 @@ test('an Owner requires two-step verification; an Admin without it is held at an
     page.getByRole('heading', { level: 1, name: 'Two-step verification required' }),
   ).toBeVisible();
   await expect(page.getByRole('main')).toContainText(
-    'Secure Org requires two-step verification for Owners and Admins. As an Admin',
+    'Secure Org requires two-step verification for Owners, Admins and Billing admins. As an Admin',
   );
   await expectAccessible(page);
   await page.getByRole('link', { name: 'Set up two-step verification' }).click();
@@ -80,6 +81,14 @@ test('an Owner requires two-step verification; an Admin without it is held at an
   await page.goto(`/two-step-required?org=${orgId}`);
   await expect(page).toHaveURL(`/orgs/${orgId}`);
   await expect(page.getByRole('heading', { level: 1, name: 'Secure Org' })).toBeVisible();
+  await signOut(page);
+
+  // A Billing admin is held at the same explanation (ADR-0088).
+  await signIn(page, billing.email);
+  await page.goto(`/orgs/${orgId}/settings`);
+  await expect(page).toHaveURL(`/two-step-required?org=${orgId}`);
+  await expect(page.getByRole('main')).toContainText('As a Billing admin, your access');
+  await expectAccessible(page);
   await signOut(page);
 
   // Other roles are not affected.
@@ -106,25 +115,29 @@ test('Owners see who uses two-step verification before and after requiring it', 
   await expect(row(admin.email)).toContainText('Off');
   await expect(row(viewer.email)).toContainText('Off');
   await expect(page.getByRole('main')).toContainText(
-    `1 Owner or Admin doesn’t use two-step verification yet: ${admin.email}.`,
+    `1 Owner, Admin or Billing admin doesn’t use two-step verification yet: ${admin.email}.`,
   );
   await expectAccessible(page);
 
   await page.getByRole('link', { name: 'require it' }).click();
   const security = page.getByRole('region', { name: 'Security', exact: true });
-  await expect(security).toContainText('1 Owner or Admin doesn’t use two-step verification yet.');
+  await expect(security).toContainText(
+    '1 Owner, Admin or Billing admin doesn’t use two-step verification yet.',
+  );
   await security
-    .getByRole('checkbox', { name: 'Require two-step verification for Owners and Admins' })
+    .getByRole('checkbox', {
+      name: 'Require two-step verification for Owners, Admins and Billing admins',
+    })
     .check();
   await security.getByRole('button', { name: 'Save security settings' }).click();
   await expect(
-    page.getByText('Two-step verification is now required for Owners and Admins.'),
+    page.getByText('Two-step verification is now required for Owners, Admins and Billing admins.'),
   ).toBeVisible();
 
   // Owners are told by email who changed it (ADR-0026).
   const notice = await mailMessage(owner.email, 'organization_security_changed');
   expect(notice.subject).toBe(
-    'Posture Org now requires two-step verification for Owners and Admins',
+    'Posture Org now requires two-step verification for Owners, Admins and Billing admins',
   );
   expect(notice.text).toContain(`${owner.email} turned on`);
 
@@ -148,7 +161,7 @@ test('Owners see who uses two-step verification before and after requiring it', 
   // The viewer is not covered by the requirement.
   await expect(row(viewer.email)).toContainText('Off');
   await expect(page.getByRole('main')).toContainText(
-    `1 Owner or Admin can’t open this organization until they set up two-step verification: ${admin.email}.`,
+    `1 Owner, Admin or Billing admin can’t open this organization until they set up two-step verification: ${admin.email}.`,
   );
   await expectAccessible(page);
 });

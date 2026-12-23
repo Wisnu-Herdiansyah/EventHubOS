@@ -109,7 +109,7 @@ describe('security change emails', () => {
       const sent = mails(o.email);
       expect(sent).toHaveLength(1);
       expect(sent[0]!.subject).toBe(
-        'Jakarta Events now requires two-step verification for Owners and Admins',
+        'Jakarta Events now requires two-step verification for Owners, Admins and Billing admins',
       );
       expect(sent[0]!.text).toContain(`${admin.email} turned on`);
       expect(sent[0]!.text).toContain(`${APP}/orgs/${t.orgId}/settings`);
@@ -126,7 +126,7 @@ describe('security change emails', () => {
     await drain();
     const off = mails(owner2.email).at(-1)!;
     expect(off.subject).toBe(
-      'Jakarta Events no longer requires two-step verification for Owners and Admins',
+      'Jakarta Events no longer requires two-step verification for Owners, Admins and Billing admins',
     );
     expect(off.text).toContain(`${t.owner.email} turned off`);
     expect(mails(owner2.email)).toHaveLength(2);

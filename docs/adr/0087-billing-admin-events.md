@@ -38,7 +38,8 @@ Support access does not get `order.read`.
 - `event.read` is what a Viewer has. A narrower "events with sales only" view was not built: it
   would need its own lists and pages, and hides little.
 - Two-step verification can be required only for Owners and Admins (ADR-0024). Billing admins send
-  money back and see buyers, so including them is worth deciding before real sales.
+  money back and see buyers, so including them is worth deciding before real sales. (Closed by
+  ADR-0088: the requirement now covers them.)
 
 ## Tests
 

@@ -45,16 +45,16 @@ export function sendSecurityChangedEmailConsumer(
       }
       const org = rows[0]!.out_display_name;
       const subject = p.value
-        ? `${org} now requires two-step verification for Owners and Admins`
-        : `${org} no longer requires two-step verification for Owners and Admins`;
+        ? `${org} now requires two-step verification for Owners, Admins and Billing admins`
+        : `${org} no longer requires two-step verification for Owners, Admins and Billing admins`;
       const what = p.value
         ? [
-            `${changedBy} turned on "Require two-step verification for Owners and Admins" for`,
-            `${org}. Owners and Admins without it can’t open the organization until they set it up.`,
+            `${changedBy} turned on "Require two-step verification for Owners, Admins and Billing admins" for`,
+            `${org}. Owners, Admins and Billing admins without it can’t open the organization until they set it up.`,
           ]
         : [
-            `${changedBy} turned off "Require two-step verification for Owners and Admins" for`,
-            `${org}. Owners and Admins can now work in the organization with a password only.`,
+            `${changedBy} turned off "Require two-step verification for Owners, Admins and Billing admins" for`,
+            `${org}. Owners, Admins and Billing admins can now work in the organization with a password only.`,
           ];
       for (const r of rows) {
         await sender.send({

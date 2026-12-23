@@ -732,7 +732,7 @@ export function RetentionForm(props: {
   );
 }
 
-/** ADR-0024: require two-step verification for Owners and Admins. */
+/** ADR-0024: require two-step verification for Owners, Admins and Billing admins. */
 export function TwoStepRequirementForm(props: {
   organizationId: string;
   version: number;
@@ -758,11 +758,11 @@ export function TwoStepRequirementForm(props: {
             aria-describedby={error ? `${errorId} ${hintId}` : hintId}
             aria-invalid={error ? true : undefined}
           />
-          <span>Require two-step verification for Owners and Admins</span>
+          <span>Require two-step verification for Owners, Admins and Billing admins</span>
         </label>
         <span className="field__hint" id={hintId}>
-          Owners and Admins without it can’t open this organization’s events, team or settings until
-          they set it up. Other roles are not affected.
+          Anyone in these roles without it can’t open this organization’s events, team or settings
+          until they set it up. Other roles are not affected.
         </span>
         {error ? (
           <div className="field__error" id={errorId}>

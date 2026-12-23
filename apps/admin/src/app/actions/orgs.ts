@@ -194,7 +194,7 @@ export async function updateTwoStepRequirementAction(
     (current) =>
       requireMfaForAdmins !== current.requireMfaForAdmins ? { requireMfaForAdmins } : {},
     requireMfaForAdmins
-      ? 'Two-step verification is now required for Owners and Admins.'
+      ? 'Two-step verification is now required for Owners, Admins and Billing admins.'
       : 'Two-step verification is no longer required.',
   );
 }

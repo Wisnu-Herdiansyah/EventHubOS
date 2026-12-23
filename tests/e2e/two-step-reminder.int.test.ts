@@ -148,10 +148,13 @@ describe('two-step verification reminders', () => {
     const admin = await t.member('admin');
     const manager = await t.member('event_manager');
     await t.remind(admin.membershipId);
+    const billing = await t.member('billing_admin');
+    await t.remind(billing.membershipId);
     await t.remind(manager.membershipId);
     await drain();
+    expect(mails(billing.user.email)[0]!.text).toContain("until it is on, you can't open");
     expect(mails(admin.user.email)[0]!.text).toContain(
-      "Reminder Events requires it for Owners and Admins: until it is on, you can't open",
+      "Reminder Events requires it for Owners, Admins and Billing admins: until it is on, you can't open",
     );
     // The requirement does not cover Event managers, so their email does not claim it does.
     expect(mails(manager.user.email)[0]!.text).not.toContain("can't open");

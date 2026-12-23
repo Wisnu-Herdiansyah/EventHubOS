@@ -61,12 +61,20 @@ test('Owners hear about downloads and choose for themselves whether to (ADR-0049
   ).toContainText('Turned off download alert emails for themselves');
 });
 
-test('people without optional notices see no email settings card', async ({ page }) => {
+test('people without optional notices see only what is always sent (ADR-0088)', async ({
+  page,
+}) => {
   const owner = await verifiedAccount('notice-none-owner');
   const orgId = await createOrgViaApi(owner.token, 'Quiet Org');
   const billing = await joinAs(owner.token, orgId, 'notice-billing', 'billing_admin');
   await signIn(page, billing.email);
   await page.goto(`/orgs/${orgId}/settings`);
   await expect(page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible();
-  await expect(page.getByRole('region', { name: 'Email notifications' })).toHaveCount(0);
+  const card = page.getByRole('region', { name: 'Email notifications' });
+  await expect(card).toContainText('The emails your role gets for this organization.');
+  await expect(card.getByRole('listitem')).toHaveText([
+    'Reminders to set up two-step verification, while you need it',
+  ]);
+  await expect(card.getByRole('checkbox')).toHaveCount(0);
+  await expectAccessible(page);
 });

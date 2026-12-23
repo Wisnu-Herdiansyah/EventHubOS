@@ -1,4 +1,4 @@
-import type { Role } from './permissions.ts';
+import { MFA_ENFORCED_ROLES, type Role } from './permissions.ts';
 
 /**
  * Optional organization emails (ADR-0049). Each member chooses per organization; no row means
@@ -29,7 +29,7 @@ export type MandatoryNotice = (typeof MANDATORY_NOTICES)[number];
 export const MANDATORY_NOTICE_ROLES: Readonly<Record<MandatoryNotice, readonly Role[]>> = {
   security_settings: ['owner'],
   support_access: ['owner'],
-  two_step_reminder: ['owner', 'admin'],
+  two_step_reminder: MFA_ENFORCED_ROLES,
 };
 
 export function notificationsFor(role: string): NotificationKind[] {

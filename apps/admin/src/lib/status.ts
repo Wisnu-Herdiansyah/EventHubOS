@@ -33,7 +33,7 @@ export function invitationStatus(status: string): { label: string; tone: Tone } 
 }
 
 /** Roles the organization's two-step requirement covers (ADR-0024; kernel MFA_ENFORCED_ROLES). */
-const MFA_ROLES = new Set(['owner', 'admin']);
+const MFA_ROLES = new Set(['owner', 'admin', 'billing_admin']);
 
 /**
  * ADR-0025: a member's two-step verification, as shown on the Team page. "Needed" marks the
@@ -55,7 +55,12 @@ export function remindedRecently(at: string | null | undefined, now: Date = new 
   return now.getTime() - Date.parse(at) < 24 * 60 * 60 * 1000;
 }
 
-/** Owners and Admins who do not use two-step verification yet. */
+/** "1 Owner, Admin or Billing admin": how many people the requirement concerns. */
+export function peopleWhoNeedTwoStep(n: number): string {
+  return n === 1 ? '1 Owner, Admin or Billing admin' : `${n} Owners, Admins and Billing admins`;
+}
+
+/** Owners, Admins and Billing admins who do not use two-step verification yet. */
 export function adminsWithoutTwoStep<T extends { role: string; twoStepEnabled?: boolean }>(
   members: T[],
 ): T[] {
