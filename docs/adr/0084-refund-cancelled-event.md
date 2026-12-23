@@ -48,7 +48,8 @@ No migration.
 ## Out of scope
 
 - Refunding only some tickets or some orders together, chargebacks, and the Xendit adapter (D2).
-- Billing admins can do this through the API but cannot open events in the admin app (ADR-0083).
+- Billing admins can do this through the API but cannot open events in the admin app (ADR-0083). Changed
+  by ADR-0087: now they can.
 
 ## Tests
 

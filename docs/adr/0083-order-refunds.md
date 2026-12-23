@@ -87,7 +87,8 @@ really paid. The fee returned is never more than that.
 - Refunding every order at once when an event is cancelled (built in ADR-0084).
 - The Xendit adapter (D2). It must pass the refund contract in the provider's test mode.
 - The billing admin role cannot open events in the admin app, so billing admins can refund through
-  the API but do not see the Orders table. Owners can do both.
+  the API but do not see the Orders table. Owners can do both. (Changed by ADR-0087: billing
+  admins now can too.)
 
 ## Tests
 

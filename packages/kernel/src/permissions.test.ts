@@ -27,7 +27,13 @@ const EXPECTED: Record<Role, Permission[]> = {
         'billing.manage',
       ].includes(p),
   ),
-  billing_admin: ['organization.read', 'billing.read', 'billing.manage'],
+  billing_admin: [
+    'organization.read',
+    'event.read',
+    'order.read',
+    'billing.read',
+    'billing.manage',
+  ],
   event_manager: [
     'organization.read',
     'event.read',
@@ -40,6 +46,7 @@ const EXPECTED: Record<Role, Permission[]> = {
     'registration.manage',
     'communication.send',
     'report.read',
+    'order.read',
   ],
   content_editor: ['organization.read', 'event.read', 'page.edit', 'asset.manage'],
   registration_manager: [
@@ -49,6 +56,7 @@ const EXPECTED: Record<Role, Permission[]> = {
     'registration.export_pii',
     'attendee.checkin',
     'report.read',
+    'order.read',
   ],
   analyst: ['organization.read', 'event.read', 'report.read'],
   viewer: ['organization.read', 'event.read'],
@@ -56,7 +64,7 @@ const EXPECTED: Record<Role, Permission[]> = {
 
 describe('permission catalog', () => {
   it('is versioned', () => {
-    expect(PERMISSION_CATALOG_VERSION).toBe(2);
+    expect(PERMISSION_CATALOG_VERSION).toBe(3);
   });
 
   describe.each(ROLES)('role %s', (role) => {
@@ -69,7 +77,11 @@ describe('permission catalog', () => {
     expect(roleHasPermission('content_editor', 'event.publish')).toBe(false);
     expect(roleHasPermission('content_editor', 'registration.export_pii')).toBe(false);
     expect(roleHasPermission('billing_admin', 'registration.export_pii')).toBe(false);
+    expect(roleHasPermission('billing_admin', 'registration.manage')).toBe(false);
+    expect(roleHasPermission('billing_admin', 'attendee.checkin')).toBe(false);
+    expect(roleHasPermission('billing_admin', 'event.update')).toBe(false);
     expect(roleHasPermission('billing_admin', 'membership.manage')).toBe(false);
+    expect(roleHasPermission(SUPPORT_ROLE, 'order.read')).toBe(false);
     expect(roleHasPermission('registration_manager', 'page.edit')).toBe(false);
     expect(roleHasPermission('analyst', 'registration.export_pii')).toBe(false);
     expect(roleHasPermission('event_manager', 'domain.manage')).toBe(false);

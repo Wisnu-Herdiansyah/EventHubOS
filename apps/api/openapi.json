@@ -3,7 +3,7 @@
   "info": {
     "title": "EventHub OS API",
     "version": "0.1.0",
-    "description": "Control-plane API. Permission catalog version 2. Organization IDs in paths are locators only; access is resolved from the caller's membership."
+    "description": "Control-plane API. Permission catalog version 3. Organization IDs in paths are locators only; access is resolved from the caller's membership."
   },
   "paths": {
     "/v1/auth/signup": {
@@ -10775,7 +10775,7 @@
     "/v1/organizations/{organizationId}/events/{eventId}/orders": {
       "get": {
         "operationId": "listTicketOrders",
-        "summary": "An event’s ticket orders, newest first, one page at a time (as ADR-0080). Buyer names and addresses are personal data: registration.manage.",
+        "summary": "An event’s ticket orders, newest first, one page at a time (as ADR-0080). Buyer names and addresses are personal data: order.read.",
         "tags": [
           "ticketing"
         ],
@@ -10784,7 +10784,7 @@
             "sessionToken": []
           }
         ],
-        "x-eventhub-requires": "registration.manage",
+        "x-eventhub-requires": "order.read",
         "parameters": [
           {
             "name": "organizationId",

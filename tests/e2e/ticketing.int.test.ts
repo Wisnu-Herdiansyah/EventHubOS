@@ -682,17 +682,23 @@ describe('ticket types and orders', () => {
     expect(unknown.statusCode).toBe(204);
   });
 
-  it('shows orders to registration.manage only, one page at a time, never across organizations', async () => {
-    const e = await event(['viewer', 'registration_manager']);
+  it('shows orders to order.read only, one page at a time, never across organizations', async () => {
+    const readers = ['admin', 'billing_admin', 'event_manager', 'registration_manager'];
+    const others = ['viewer', 'analyst', 'content_editor'];
+    const e = await event([...readers, ...others]);
     await selling(e);
     const t = await addType(e, 'Regular', 50_000, 100);
     for (let i = 0; i < 5; i++) {
       expect((await order(e, [{ ticketTypeId: t.id, quantity: 1 }])).statusCode).toBe(201);
     }
-    const viewer = await call({ method: 'GET', url: e.orders, headers: auth(e.members.viewer!) });
-    expect(viewer.statusCode).toBe(403);
-    const all = await list(e, e.members.registration_manager);
-    expect(all.data).toHaveLength(5);
+    for (const role of others) {
+      const res = await call({ method: 'GET', url: e.orders, headers: auth(e.members[role]!) });
+      expect(res.statusCode, role).toBe(403);
+    }
+    for (const role of readers) {
+      expect((await list(e, e.members[role])).data, role).toHaveLength(5);
+    }
+    const all = await list(e);
 
     const pages: Order[][] = [];
     let cursor: string | null = null;
@@ -733,6 +739,44 @@ describe('ticket types and orders', () => {
     } finally {
       client.release();
     }
+  });
+
+  it('gives billing admins orders and events, and nothing about attendees (ADR-0087)', async () => {
+    const e = await event(['billing_admin']);
+    await selling(e);
+    const t = await addType(e, 'Regular', 50_000, 10);
+    const billing = auth(e.members.billing_admin!);
+    const base = `/v1/organizations/${e.orgId}/events/${e.eventId}`;
+    for (const url of [base, e.types, e.orders, e.seller, `${base}/registrations/summary`]) {
+      const res = await call({ method: 'GET', url, headers: billing });
+      expect(res.statusCode, url).toBe(200);
+    }
+    for (const url of [`${base}/registrations`, `${base}/check-in`, `${base}/report`]) {
+      const res = await call({ method: 'GET', url, headers: billing });
+      expect(res.statusCode, url).toBe(403);
+    }
+    const write = await call({
+      method: 'POST',
+      url: e.types,
+      headers: { ...billing, ...idem() },
+      payload: { name: 'VIP', priceRupiah: 90_000, quantity: 1 },
+    });
+    expect(write.statusCode).toBe(403);
+    const stop = await call({
+      method: 'POST',
+      url: `${e.types}/${t.id}/archive`,
+      headers: { ...billing, ...idem() },
+      payload: {},
+    });
+    expect(stop.statusCode).toBe(403);
+    // Another organization's billing admin finds nothing.
+    const other = await event(['billing_admin']);
+    const cross = await call({
+      method: 'GET',
+      url: e.orders,
+      headers: auth(other.members.billing_admin!),
+    });
+    expect(cross.statusCode).toBe(404);
   });
 
   it('stops selling when the event is cancelled or over', async () => {

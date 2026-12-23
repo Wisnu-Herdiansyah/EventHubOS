@@ -1191,7 +1191,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** An event’s ticket orders, newest first, one page at a time (as ADR-0080). Buyer names and addresses are personal data: registration.manage. */
+        /** An event’s ticket orders, newest first, one page at a time (as ADR-0080). Buyer names and addresses are personal data: order.read. */
         get: operations["listTicketOrders"];
         put?: never;
         post?: never;

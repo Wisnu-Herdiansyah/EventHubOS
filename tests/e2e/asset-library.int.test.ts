@@ -272,7 +272,10 @@ describe('asset library', () => {
     expect(viewerUpload.json().error.details.reason).toBe('missing_permission:asset.manage');
     expect((await t.remove(id, t.members.viewer)).statusCode).toBe(403);
     expect((await t.update(id, { name: 'x' }, t.members.viewer)).statusCode).toBe(403);
-    expect((await t.list(t.members.billing_admin)).statusCode).toBe(403);
+    // Billing admins see events, so their images too (ADR-0087), but cannot change them.
+    expect((await t.list(t.members.billing_admin)).statusCode).toBe(200);
+    expect((await t.upload({}, t.members.billing_admin)).statusCode).toBe(403);
+    expect((await t.remove(id, t.members.billing_admin)).statusCode).toBe(403);
     const stranger = await createFixtureUser(pools.migrator);
     expect((await t.list(stranger)).statusCode).toBe(404);
     expect((await t.content(id, 'large', stranger)).statusCode).toBe(404);

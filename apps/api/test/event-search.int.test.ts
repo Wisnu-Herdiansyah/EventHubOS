@@ -128,15 +128,16 @@ describe('event list search', () => {
     }
   });
 
-  it('only searches the organization in the URL, for members who can read events', async () => {
+  it('only searches the organization in the URL, for its members', async () => {
     const a = await setup();
     const b = await setup();
     await a.event('Shared Name', 'shared-a', 'draft');
     await b.event('Shared Name', 'shared-b', 'draft');
     expect((await a.list('?q=shared')).json().data).toHaveLength(1);
     expect((await a.list('?q=shared', b.owner)).statusCode).toBe(404);
+    // Billing admins read events too (ADR-0087).
     const billing = await createFixtureUser(pools.migrator);
     await addFixtureMembership(pools.migrator, a.orgId, billing.id, 'billing_admin');
-    expect((await a.list('?q=shared', billing)).statusCode).toBe(403);
+    expect((await a.list('?q=shared', billing)).json().data).toHaveLength(1);
   });
 });
