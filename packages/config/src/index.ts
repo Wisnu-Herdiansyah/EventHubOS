@@ -219,11 +219,11 @@ const publicSiteUrlField = z
   .optional();
 
 /**
- * Payment gateways (ADR-0070, ADR-0081). Only the local fake exists so far: the provider adapter
- * is built once its account and test mode are set up, and is added here then.
+ * Payment gateways (ADR-0070, ADR-0081).  `in_memory` is a fake. `xendit` is
+ * Xendit in its test mode (ADR-0090): refused in staging and production until it has passed the
+ * gateway contract against Xendit itself.
  */
-export const PAYMENT_GATEWAYS = ['in_memory'] as const;
-const LOCAL_PAYMENT_GATEWAYS: ReadonlySet<string> = new Set(['in_memory']);
+export const PAYMENT_GATEWAYS = ['in_memory', 'xendit'] as const;
 
 const baseSchema = z.object({
   EVENTHUB_ENV: z.enum(DEPLOY_ENVIRONMENTS),
@@ -328,12 +328,24 @@ const apiSchema = baseSchema.extend({
     .refine((v) => v.includes('-----BEGIN CERTIFICATE-----'), 'Use a PEM certificate')
     .optional(),
   /**
-   * Paid tickets (ADR-0081): which payment gateway opens checkouts. `in_memory` is a local and
-   * test fake only. Without a gateway, paid checkout is off.
+   * Paid tickets (ADR-0081): which payment gateway opens checkouts. `in_memory` is a fake and
+   * `xendit` is Xendit's test mode; both are for local and test only. Without a gateway, paid checkout is off.
    */
   PAYMENT_GATEWAY: z.enum(PAYMENT_GATEWAYS).optional(),
   /** Secret: the key the `in_memory` gateway signs its test webhooks with (32+ characters). */
   PAYMENT_TEST_SIGNING_KEY: z.string().min(32).max(200).optional(),
+  /** Secret: Xendit's test mode secret key. A live or public key is refused (ADR-0090). */
+  XENDIT_SECRET_KEY: z
+    .string()
+    .regex(/^xnd_development_\S{8,200}$/, "Use Xendit's test mode secret key")
+    .optional(),
+  /** Secret: the webhook verification token from Xendit's dashboard. */
+  XENDIT_WEBHOOK_TOKEN: z.string().min(16).max(200).optional(),
+  /** The platform's own Xendit business ID, which receives the platform fee. Not a secret. */
+  XENDIT_PLATFORM_ACCOUNT_ID: z
+    .string()
+    .regex(/^[0-9a-f]{24}$/, 'a 24-character business ID')
+    .optional(),
   /**
    * EventHub's platform fee on each order (ADR-0081): basis points of the order amount (250 =
    * 2.5%), plus PLATFORM_FEE_FLAT_RUPIAH per ticket. There is no default: until the rate is set
@@ -353,8 +365,11 @@ const apiSchema = baseSchema.extend({
 
 /** Paid checkout settings (ADR-0081); each part null when not configured. */
 export interface PaymentsConfig {
-  /** `signingKey` is a secret: never log. */
-  gateway: { kind: 'in_memory'; signingKey: string } | null;
+  /** `signingKey`, `secretKey` and `webhookToken` are secrets: never log. */
+  gateway:
+    | { kind: 'in_memory'; signingKey: string }
+    | { kind: 'xendit'; secretKey: string; webhookToken: string; platformAccountId: string }
+    | null;
   platformFee: { basisPoints: number; flatRupiahPerTicket: number } | null;
   /** Whether a refund returns the platform fee (ADR-0083); null: refunds are off. */
   refundPlatformFee: 'return' | 'keep' | null;
@@ -430,13 +445,23 @@ export function loadApiConfig(env: Readonly<Record<string, string | undefined>>)
     // database connections are (ADR-0061).
     throw new ConfigError(['VALKEY_URL'], `must use valkeys:// (TLS) in ${c.EVENTHUB_ENV}`);
   }
-  if (c.PAYMENT_GATEWAY && LOCAL_PAYMENT_GATEWAYS.has(c.PAYMENT_GATEWAY)) {
-    if (isRemoteEnvironment(c.EVENTHUB_ENV)) {
-      throw new ConfigError(
-        ['PAYMENT_GATEWAY'],
-        `${c.PAYMENT_GATEWAY} is a local fake and is refused in ${c.EVENTHUB_ENV}`,
-      );
+  if (c.PAYMENT_GATEWAY && isRemoteEnvironment(c.EVENTHUB_ENV)) {
+    throw new ConfigError(
+      ['PAYMENT_GATEWAY'],
+      `${c.PAYMENT_GATEWAY} is for local and test use and is refused in ${c.EVENTHUB_ENV}`,
+    );
+  }
+  if (c.PAYMENT_GATEWAY === 'xendit') {
+    const missing = (
+      ['XENDIT_SECRET_KEY', 'XENDIT_WEBHOOK_TOKEN', 'XENDIT_PLATFORM_ACCOUNT_ID'] as const
+    ).filter((key) => !c[key]);
+    if (missing.length > 0) throw new ConfigError(missing, 'is required with xendit');
+    if (c.REFUND_PLATFORM_FEE === 'return') {
+      // Xendit does not return a split on refund, and pauses transfers from February 2027.
+      throw new ConfigError(['REFUND_PLATFORM_FEE'], 'xendit cannot return the fee: use keep');
     }
+  }
+  if (c.PAYMENT_GATEWAY === 'in_memory') {
     if (!c.PAYMENT_TEST_SIGNING_KEY) {
       throw new ConfigError(['PAYMENT_TEST_SIGNING_KEY'], `is required with ${c.PAYMENT_GATEWAY}`);
     }
@@ -489,7 +514,14 @@ export function loadApiConfig(env: Readonly<Record<string, string | undefined>>)
       gateway:
         c.PAYMENT_GATEWAY === 'in_memory'
           ? { kind: 'in_memory', signingKey: c.PAYMENT_TEST_SIGNING_KEY! }
-          : null,
+          : c.PAYMENT_GATEWAY === 'xendit'
+            ? {
+                kind: 'xendit',
+                secretKey: c.XENDIT_SECRET_KEY!,
+                webhookToken: c.XENDIT_WEBHOOK_TOKEN!,
+                platformAccountId: c.XENDIT_PLATFORM_ACCOUNT_ID!,
+              }
+            : null,
       platformFee:
         c.PLATFORM_FEE_BASIS_POINTS === undefined
           ? null

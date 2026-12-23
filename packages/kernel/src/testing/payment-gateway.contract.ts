@@ -11,7 +11,20 @@ import {
   type RefundRequest,
 } from '../payments.ts';
 
+/** Where providers differ (ADR-0090). Everything a harness does not name is expected. */
+export interface PaymentGatewayTraits {
+  /** The same reference returns the same checkout. */
+  idempotentCheckout: boolean;
+  /** Reports a checkout as failed for good, rather than letting the buyer try again. */
+  failedCheckouts: boolean;
+  /** A refund can take EventHub's fee back from the platform account. */
+  returnsPlatformFee: boolean;
+  /** Webhooks are signed over their body and time, not carried by a fixed token. */
+  signedWebhooks: boolean;
+}
+
 export interface PaymentGatewayHarness {
+  traits?: Partial<PaymentGatewayTraits>;
   gateway: PaymentGateway;
   /** A seller account in the provider's test mode, able to take payments. */
   sellerAccountId: string;
@@ -77,6 +90,7 @@ export function paymentGatewayContract(
 
     it('returns the same checkout for the same reference, and refuses a changed one', async () => {
       const h = await makeHarness();
+      if (h.traits?.idempotentCheckout === false) return;
       const r = request(h);
       const a = await h.gateway.createCheckout(r);
       const b = await h.gateway.createCheckout(r);
@@ -113,6 +127,7 @@ export function paymentGatewayContract(
     it('maps paid, expired and failed outcomes with the reference and amount', async () => {
       const h = await makeHarness();
       for (const outcome of ['paid', 'expired', 'failed'] as const) {
+        if (outcome === 'failed' && h.traits?.failedCheckouts === false) continue;
         const r = request(h);
         const c = await h.gateway.createCheckout(r);
         const d = await h.webhookFor(r.reference, outcome, now);
@@ -138,7 +153,7 @@ export function paymentGatewayContract(
         sellerAccountId: h.sellerAccountId,
         providerCheckoutId: c.providerCheckoutId,
         amount: r.amount,
-        platformFeeReturned: r.platformFee,
+        platformFeeReturned: h.traits?.returnsPlatformFee === false ? 0 : r.platformFee,
       } satisfies RefundRequest;
     };
 
@@ -210,6 +225,7 @@ export function paymentGatewayContract(
         'signature',
       );
       expect(rejection(() => h.gateway.parseWebhook(d.body, {}, now))).toBe('signature');
+      if (h.traits?.signedWebhooks === false) return;
       // A changed body no longer matches its signature.
       expect(
         rejection(() => h.gateway.parseWebhook(d.body.replace('150000', '1'), d.headers, now)),

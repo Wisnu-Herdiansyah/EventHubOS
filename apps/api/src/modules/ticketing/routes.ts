@@ -788,22 +788,32 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
           params.organizationId,
           'billing.manage',
           async (client, access) => {
-            const { rows } = await client.query<{ display_name: string; email: string }>(
-              `SELECT o.display_name, u.email
-                 FROM eventhub.organization o, eventhub.app_user u
+            const { rows } = await client.query<{
+              display_name: string;
+              email: string;
+              provider_account_id: string | null;
+              status: 'pending' | 'active' | null;
+            }>(
+              `SELECT o.display_name, u.email, s.provider_account_id, s.status
+                 FROM eventhub.organization o
+                 LEFT JOIN eventhub.seller_account s ON s.organization_id = o.id,
+                      eventhub.app_user u
                 WHERE o.id = $1 AND u.id = $2`,
               [access.organizationId, access.userId],
             );
             return { organizationId: access.organizationId, ...rows[0]! };
           },
         );
-        // The provider call is outside any transaction; it is idempotent per organization, so a
-        // retry after a failure below finds the same account.
-        const account = await gateway.createSellerAccount({
-          organizationId: request.organizationId,
-          businessName: request.display_name,
-          email: request.email,
-        });
+        // The provider call is outside any transaction, and only made when no account is recorded:
+        // a provider may open a second one (ADR-0090). If two requests race, the first is kept.
+        const account =
+          request.provider_account_id && request.status
+            ? { providerAccountId: request.provider_account_id, status: request.status }
+            : await gateway.createSellerAccount({
+                organizationId: request.organizationId,
+                businessName: request.display_name,
+                email: request.email,
+              });
         return withOrganization(
           pool,
           principal,
@@ -1628,10 +1638,31 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
           default:
             throw notFound('Page');
         }
+        if (order.out_outcome === 'existing') {
+          // The checkout already stored for this order: a provider may open a second one for the
+          // same reference (ADR-0090), which must not replace it.
+          const stored = await withTransaction(pool, {}, async (client) => {
+            const res = await client.query<{ out_payment_url: string | null }>(
+              'SELECT out_payment_url FROM eventhub.public_ticket_order_status($1)',
+              [reference],
+            );
+            return res.rows[0]?.out_payment_url ?? null;
+          });
+          if (stored) {
+            return {
+              status: 201,
+              body: {
+                reference,
+                paymentUrl: stored,
+                amountRupiah: Number(order.out_amount),
+                expiresAt: order.out_expires_at!.toISOString(),
+              },
+            };
+          }
+        }
         const returnUrl = orderReturnUrl(site, params.handle, reference);
         let checkout;
         try {
-          // Idempotent per reference: a retry (same checkoutKey) gets the same checkout.
           checkout = await gateway.createCheckout({
             reference,
             sellerAccountId: order.out_seller_account_id!,
