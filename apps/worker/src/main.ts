@@ -35,6 +35,10 @@ import {
   sendRegistrationConfirmationConsumer,
   sendRegistrationDeclinedConsumer,
 } from './consumers/send-registration-email.ts';
+import {
+  sendGuestTicketConsumer,
+  sendGuestWithdrawnConsumer,
+} from './consumers/send-guest-ticket-email.ts';
 import { sendOrderRefundedConsumer } from './consumers/send-refund-email.ts';
 import { sendTicketsIssuedConsumer } from './consumers/send-ticket-email.ts';
 import {
@@ -126,6 +130,8 @@ const consumers = [
   sendRegistrationDeclinedConsumer(emailSender),
   sendTicketsIssuedConsumer(emailSender, { publicSiteUrl: config.publicSiteUrl }),
   sendOrderRefundedConsumer(emailSender),
+  sendGuestTicketConsumer(emailSender, { publicSiteUrl: config.publicSiteUrl }),
+  sendGuestWithdrawnConsumer(emailSender),
   ...(objectStore ? [deleteAssetObjectsConsumer(objectStore)] : []),
 ];
 // PostgreSQL outbox broker (ADR-0009): the outbox table is the durable queue.

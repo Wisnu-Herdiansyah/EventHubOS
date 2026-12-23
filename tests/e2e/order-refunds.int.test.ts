@@ -381,12 +381,12 @@ describe('order refunds', () => {
     expect((await orderOf(e, reference)).status).toBe('refund_pending');
     expect(await taken(e)).toBe(3);
     expect(await door(e, t1!.id)).toMatchObject({ confirmed: 0, ticket: { refunded: true } });
-    for (const attempt of [
-      await ticketAction(e, t1!.id, 'check-in'),
-      await regAction(e, t1!.registration_id, 'check-in'),
-    ]) {
+    for (const [attempt, reason] of [
+      [await ticketAction(e, t1!.id, 'check-in'), 'ticket_refunded'],
+      [await regAction(e, t1!.registration_id, 'check-in'), 'no_ticket'],
+    ] as const) {
       expect(attempt.statusCode).toBe(409);
-      expect(attempt.json().error.details.reason).toBe('ticket_refunded');
+      expect(attempt.json().error.details.reason).toBe(reason);
     }
     await drain(() => false);
     expect(mails(email, 'order_refunded')).toEqual([]);

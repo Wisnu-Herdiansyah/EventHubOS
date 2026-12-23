@@ -11811,6 +11811,176 @@
         }
       }
     },
+    "/v1/public/orders/{reference}/guests": {
+      "post": {
+        "operationId": "nameTicketGuest",
+        "summary": "Give one ticket of a paid order to a guest, by the order’s reference (ADR-0085). The guest becomes an attendee and is emailed the ticket with a new QR code; the old code stops working. The buyer’s own address takes the ticket back. 409 once used, refunded, or closed.",
+        "tags": [
+          "public"
+        ],
+        "security": [],
+        "x-eventhub-requires": "public",
+        "x-eventhub-idempotency-exempt": "Naming the person who already holds the ticket changes nothing and sends nothing.",
+        "x-eventhub-rate-limit": {
+          "max": 10,
+          "timeWindow": "1 minute"
+        },
+        "parameters": [
+          {
+            "name": "reference",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^ord-[0-9a-f]{32}$"
+            }
+          },
+          {
+            "name": "X-Correlation-Id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{8,128}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "ticketNumber": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 10
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120,
+                    "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+                  },
+                  "email": {
+                    "type": "string",
+                    "maxLength": 254
+                  },
+                  "guestConsent": {
+                    "type": "boolean",
+                    "const": true
+                  },
+                  "website": {
+                    "type": "string",
+                    "maxLength": 200
+                  }
+                },
+                "required": [
+                  "ticketNumber",
+                  "name",
+                  "email",
+                  "guestConsent"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TicketGuestResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or Idempotency-Key missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated, or invalid credentials on login",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (missing permission or unverified email)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (also returned for resources in other organizations)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Idempotency-Key reused with a different payload",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error (generic body with correlation ID)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/webhooks/payments": {
       "post": {
         "operationId": "receivePaymentWebhook",
@@ -19433,6 +19603,36 @@
         ],
         "additionalProperties": false
       },
+      "PublicOrderTicket": {
+        "type": "object",
+        "properties": {
+          "number": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "ticketType": {
+            "type": "string"
+          },
+          "guest": {
+            "type": "boolean"
+          },
+          "used": {
+            "type": "boolean"
+          },
+          "canChangeGuest": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "number",
+          "ticketType",
+          "guest",
+          "used",
+          "canChangeGuest"
+        ],
+        "additionalProperties": false
+      },
       "PublicRegistrationRequest": {
         "type": "object",
         "properties": {
@@ -19630,6 +19830,12 @@
           },
           "expiresAt": {
             "type": "string"
+          },
+          "tickets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicOrderTicket"
+            }
           }
         },
         "required": [
@@ -19638,7 +19844,8 @@
           "ticketCount",
           "eventName",
           "paymentUrl",
-          "expiresAt"
+          "expiresAt",
+          "tickets"
         ],
         "additionalProperties": false
       },
@@ -21212,6 +21419,23 @@
         "required": [
           "total",
           "checkedIn"
+        ],
+        "additionalProperties": false
+      },
+      "TicketGuestResult": {
+        "type": "object",
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "named",
+              "renamed",
+              "unchanged"
+            ]
+          }
+        },
+        "required": [
+          "outcome"
         ],
         "additionalProperties": false
       },

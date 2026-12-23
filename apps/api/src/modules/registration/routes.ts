@@ -281,8 +281,8 @@ const prefixed = (alias: string) =>
 /**
  * Door counts (ADR-0028), with paid tickets (ADR-0082): a confirmed registration without
  * tickets is one person; one with tickets is as many people as it holds tickets. Null when the
- * event is not this organization's. Refunded tickets count for nobody, as in
- * registration_ticket_counts (ADR-0083).
+ * event is not this organization's. Refunded tickets count for nobody, and so does someone who
+ * is here only because of a ticket and has none left, as in registration_ticket_counts (ADR-0085).
  */
 async function doorCounts(
   client: PoolClient,
@@ -290,23 +290,18 @@ async function doorCounts(
   eventId: string,
 ): Promise<{ confirmed: number; checked_in: number } | null> {
   const { rows } = await client.query<{ confirmed: number; checked_in: number }>(
-    `SELECT coalesce(sum(CASE WHEN tk.total IS NULL THEN 1 ELSE tk.total END)
+    `SELECT coalesce(sum(CASE WHEN tk.total = 0 AND NOT r.ticket_only THEN 1 ELSE tk.total END)
                      FILTER (WHERE r.status = 'confirmed'), 0)::int AS confirmed,
-            coalesce(sum(CASE WHEN tk.total IS NULL
+            coalesce(sum(CASE WHEN tk.total = 0 AND NOT r.ticket_only
                               THEN (r.checked_in_at IS NOT NULL)::int
                               ELSE tk.used END)
                      FILTER (WHERE r.status = 'confirmed'), 0)::int AS checked_in
        FROM eventhub.event e
        LEFT JOIN eventhub.registration r
          ON r.organization_id = e.organization_id AND r.event_id = e.id
-       LEFT JOIN LATERAL (SELECT count(*) FILTER (WHERE t.voided_at IS NULL) AS total,
-                                 count(t.checked_in_at) FILTER (WHERE t.voided_at IS NULL) AS used
+       LEFT JOIN LATERAL (SELECT count(*) AS total, count(t.checked_in_at) AS used
                             FROM eventhub.admission_ticket t
-                            JOIN eventhub.ticket_order o ON o.id = t.order_id
-                           WHERE t.registration_id = r.id
-                          HAVING count(*) > 0
-                             AND (count(*) FILTER (WHERE t.voided_at IS NULL) > 0
-                                  OR NOT bool_and(o.registration_kept))) tk ON true
+                           WHERE t.registration_id = r.id AND t.voided_at IS NULL) tk ON true
       WHERE e.organization_id = $1 AND e.id = $2
       GROUP BY e.id`,
     [organizationId, eventId],
@@ -381,7 +376,9 @@ async function setTicketCheckIn(
         FOR UPDATE OF t`,
     [access.organizationId, ticketId],
   );
-  const ticket = t.rows[0]!;
+  const ticket = t.rows[0];
+  // It went to another guest while we waited (ADR-0085): this code no longer works.
+  if (!ticket) throw notFound('Ticket');
   if (ticket.voided_at) throw ticketRefunded();
   if (action === 'check-in') refuseUnadmittable(reg.rows[0].status);
   if (action === 'check-in' && ticket.checked_in_at) {
@@ -1814,7 +1811,13 @@ export function registrationRoutes(pool: Pool): AnyRoute[] {
                   const reg = current.rows[0];
                   if (!reg) throw notFound('Registration');
                   if (action === 'check-in') refuseUnadmittable(reg.status);
-                  if (reg.tickets?.total === 0) throw ticketRefunded();
+                  if (reg.tickets?.total === 0) {
+                    throw new AppError(
+                      'conflict',
+                      'This person has no ticket left: theirs were refunded or given to guests.',
+                      { details: { reason: 'no_ticket' } },
+                    );
+                  }
                   // A ticket holder (ADR-0082) is checked in one ticket at a time: the next
                   // unused one, or undo the last one used.
                   const ticket = await client.query<{ id: string }>(

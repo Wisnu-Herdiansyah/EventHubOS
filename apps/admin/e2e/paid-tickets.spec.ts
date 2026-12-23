@@ -187,7 +187,7 @@ test('an organizer sells tickets, a buyer pays, gets a ticket per seat, each adm
   await search.fill(links[0]!);
   await page.getByRole('button', { name: 'Find' }).click();
   await expect(page.getByText('Ayu Lestari’s ticket 1 of 2 was refunded.')).toBeVisible();
-  await expect(page.getByText('Tickets refunded')).toBeVisible();
+  await expect(page.getByText('No tickets left')).toBeVisible();
   await expectAccessible(page);
 
   // The provider confirms: the seats go back on sale and the buyer is told.
@@ -259,4 +259,74 @@ test('an Owner refunds every order of a cancelled event in one go (ADR-0084)', a
   await expect(card.getByRole('button')).toHaveCount(0);
   await expect(page.getByRole('table', { name: 'Orders' })).toContainText('Refund under way');
   await expectAccessible(page);
+});
+
+test('a buyer names a guest, who gets their own ticket and is on the door list (ADR-0085)', async ({
+  page,
+  browser,
+}) => {
+  const t = await publishedEvent('guests');
+  const org = `/v1/organizations/${t.orgId}`;
+  await apiCall('POST', `${org}/payments/seller-account`, {}, t.owner.token);
+  const type = await apiCall<{ id: string }>(
+    'POST',
+    `${org}/events/${t.eventId}/ticket-types`,
+    { name: 'Regular', priceRupiah: 150_000, quantity: 5 },
+    t.owner.token,
+  );
+  const email = uniqueEmail('guests-buyer');
+  const o = await apiCall<{ reference: string; paymentUrl: string }>(
+    'POST',
+    `/v1/public/sites/${t.handle}/events/${t.slug}/orders`,
+    {
+      checkoutKey: randomUUID(),
+      name: 'Ayu Lestari',
+      email,
+      privacyConsent: true,
+      lines: [{ ticketTypeId: type.id, quantity: 2 }],
+    },
+    t.owner.token,
+  );
+  await providerReports('paid', o.reference, o.paymentUrl.split('/').pop() ?? '', 300_000);
+
+  // The buyer's email leads to the order page.
+  const link = /https?:\/\/\S+\/orders\/ord-[0-9a-f]{32}/.exec(
+    (await mailMessage(email, 'tickets_issued')).text,
+  )?.[0];
+  const buyer = await visitor(browser);
+  await buyer.page.goto(link!);
+  const second = buyer.page.getByRole('listitem').filter({ hasText: 'Ticket 2: Regular' });
+  await expect(second).toContainText('Yours');
+  await second.getByText('Give to a guest').click();
+  const form = buyer.page.getByRole('form', { name: 'Guest for ticket 2' });
+  const guest = uniqueEmail('guest');
+  await form.getByLabel('Guest’s name').fill('Budi Santoso');
+  await form.getByLabel('Guest’s email').fill(guest);
+  await form.getByRole('button', { name: 'Send ticket 2' }).click();
+  await expect(form.getByText('Confirm that your guest agreed to this.')).toBeVisible();
+  await expect(form.getByLabel('Guest’s name')).toHaveValue('Budi Santoso');
+  await axeScan(buyer.page);
+  await form.getByRole('checkbox').check();
+  await form.getByRole('button', { name: 'Send ticket 2' }).click();
+  await expect(second.getByRole('status')).toContainText(`on its way to ${guest}`);
+  await expect(second).toContainText('Sent to a guest');
+  await axeScan(buyer.page);
+  // Opened again, the page never says who the guest is.
+  await buyer.page.reload();
+  await expect(second).toContainText('Sent to a guest');
+  await expect(buyer.page.locator('main')).not.toContainText('Budi');
+  await buyer.context.close();
+
+  // The guest's own ticket admits them under their own name.
+  const ticket = /https?:\/\/\S+\/ticket#id=[0-9a-f-]{36}/.exec(
+    (await mailMessage(guest, 'guest_ticket')).text,
+  )?.[0];
+  await signIn(page, t.owner.email);
+  await page.goto(`/orgs/${t.orgId}/events/${t.eventId}/registrations`);
+  await expect(page.getByRole('table', { name: 'Attendees' })).toContainText('Budi Santoso');
+  await page.goto(`/orgs/${t.orgId}/events/${t.eventId}/check-in`);
+  await page.getByRole('searchbox', { name: 'Find an attendee' }).fill(ticket!);
+  await page.getByRole('button', { name: 'Find' }).click();
+  await expect(page.getByText('Budi Santoso: ticket 2 of 2 checked in.')).toBeVisible();
+  await expect(page.getByText('1 of 2', { exact: true })).toBeVisible();
 });

@@ -28,7 +28,7 @@ interface TicketRow {
 }
 
 /** "1 Mar 2027, 09:00 GMT+7" in the event's time zone. */
-function when(startsAt: Date, timeZone: string): string {
+export function when(startsAt: Date, timeZone: string): string {
   return new Intl.DateTimeFormat('en-GB', {
     timeZone,
     day: 'numeric',
@@ -67,6 +67,14 @@ export function sendTicketsIssuedConsumer(
         options.publicSiteUrl && first.out_handle
           ? options.publicSiteUrl.replace('{handle}', first.out_handle)
           : null;
+      const reference = await client.query<{ reference: string | null }>(
+        'SELECT eventhub.order_reference($1, $2) AS reference',
+        [payload.orderId, event.organizationId],
+      );
+      const orderPage =
+        site && reference.rows[0]?.reference
+          ? `${site}/orders/${reference.rows[0].reference}`
+          : null;
       const count = rows.length;
       const lines = rows.map((t) => {
         const label = `Ticket ${t.out_number} of ${t.out_total} (${t.out_ticket_type})`;
@@ -98,6 +106,14 @@ export function sendTicketsIssuedConsumer(
           '',
           ...(site
             ? [`Add it to your calendar: ${site}/${first.out_event_slug}/calendar.ics`, '']
+            : []),
+          // ADR-0085. The address is the key to the order, so it goes to the buyer only.
+          ...(orderPage
+            ? [
+                `Bringing someone? Put their name on a ticket and we email it to them: ${orderPage}`,
+                'Keep that link to yourself: whoever has it can change who your tickets are for.',
+                '',
+              ]
             : []),
           'Tickets cannot be refunded online. If you have a question about your order, reply to the organizer.',
         ].join('\n'),
