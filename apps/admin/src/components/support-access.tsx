@@ -4,6 +4,7 @@ import { useActionState } from 'react';
 import {
   grantSupportAccessAction,
   liftBounceAction,
+  resolvePaymentAlertAction,
   revokeSupportAccessAction,
 } from '@/app/actions/support';
 import { initialFormState } from '@/lib/errors';
@@ -87,5 +88,63 @@ export function LiftBounceForm(props: { address: string; idempotencyKey: string 
         </div>
       )}
     </form>
+  );
+}
+
+/** Staff: say what was done about a payment alert (ADR-0089). */
+export function ResolvePaymentAlertDialog(props: {
+  alertId: string;
+  reference: string;
+  idempotencyKey: string;
+}) {
+  const [state, action] = useActionState(resolvePaymentAlertAction, initialFormState);
+  const id = `alert-note-${props.alertId}`;
+  const error = state.fields?.note;
+  return (
+    <Dialog
+      trigger={{
+        label: (
+          <>
+            Mark as handled<span className="visually-hidden"> {props.reference}</span>
+          </>
+        ),
+        variant: 'secondary',
+        size: 'sm',
+      }}
+      title="Mark this alert as handled?"
+      description="Do this after the money is sorted out at the payment provider. It changes no order and moves no money."
+    >
+      <form action={action} className="form" noValidate>
+        <FormMessage state={state} />
+        <input type="hidden" name="alertId" value={props.alertId} />
+        <input type="hidden" name="idempotencyKey" value={props.idempotencyKey} />
+        <div className="field">
+          <label className="field__label" htmlFor={id}>
+            What was done
+          </label>
+          <textarea
+            id={id}
+            name="note"
+            className="textarea"
+            rows={3}
+            maxLength={500}
+            aria-describedby={error ? `${id}-error ${id}-hint` : `${id}-hint`}
+            aria-invalid={error ? true : undefined}
+          />
+          <span className="field__hint" id={`${id}-hint`}>
+            Other staff can read this. Leave out buyers’ names and email addresses.
+          </span>
+          {error ? (
+            <span className="field__error" id={`${id}-error`}>
+              {error}
+            </span>
+          ) : null}
+        </div>
+        <div className="cluster">
+          <SubmitButton pendingLabel="Saving…">Mark as handled</SubmitButton>
+          <DialogCancel />
+        </div>
+      </form>
+    </Dialog>
   );
 }

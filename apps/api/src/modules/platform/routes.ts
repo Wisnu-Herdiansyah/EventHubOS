@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AppError } from '@eventhub/kernel';
+import { AppError, PAYMENT_ALERT_KINDS, type PaymentAlertKind } from '@eventhub/kernel';
 import { withTransaction, type Pool, type PoolClient } from '@eventhub/db';
 import { runIdempotentCommand } from '../../http/idempotent-command.ts';
 import { defineRoute, type AnyRoute } from '../../http/route.ts';
@@ -60,6 +60,27 @@ const orgRow = z
     supportAccessUntil: z.iso.datetime().nullable(),
   })
   .meta({ id: 'PlatformOrganization' });
+
+const paymentAlert = z
+  .object({
+    id: uuid,
+    kind: z.enum(PAYMENT_ALERT_KINDS),
+    /** Null when no order matches, so no organization is known. */
+    organizationName: z.string().nullable(),
+    eventName: z.string().nullable(),
+    provider: z.string(),
+    /** The order's or refund's reference, to find it at the payment provider. */
+    reference: z.string(),
+    expectedAmountRupiah: z.number().int().nullable(),
+    /** Null when the provider has said nothing. */
+    reportedAmountRupiah: z.number().int().nullable(),
+    raisedAt: z.iso.datetime(),
+    resolvedAt: z.iso.datetime().nullable(),
+    /** Null on a resolved alert that settled itself. */
+    resolvedBy: z.string().nullable(),
+    note: z.string().nullable(),
+  })
+  .meta({ id: 'PaymentAlert' });
 
 export function platformRoutes(pool: Pool): AnyRoute[] {
   return [
@@ -131,6 +152,119 @@ export function platformRoutes(pool: Pool): AnyRoute[] {
             },
           };
         });
+      },
+    }),
+
+    defineRoute({
+      method: 'GET',
+      path: '/v1/platform/payment-alerts',
+      operationId: 'listPaymentAlerts',
+      summary:
+        'Payments and refunds that need a person (ADR-0089): open ones, oldest first (200), or the latest 50 dealt with. No buyer details. Staff only.',
+      tags: ['platform'],
+      requires: 'platform_staff',
+      idempotent: false,
+      schemas: {
+        query: z.object({ status: z.enum(['open', 'resolved']).default('open') }).strict(),
+        response: {
+          status: 200,
+          schema: z.object({ data: z.array(paymentAlert) }).meta({ id: 'PaymentAlertList' }),
+        },
+      },
+      async handler({ principal, query }) {
+        return asStaff(pool, principal, async (client) => {
+          const { rows } = await client.query<{
+            out_id: string;
+            out_kind: PaymentAlertKind;
+            out_organization: string | null;
+            out_event: string | null;
+            out_provider: string;
+            out_reference: string;
+            out_expected: string | null;
+            out_reported: string | null;
+            out_raised_at: Date;
+            out_resolved_at: Date | null;
+            out_resolved_by: string | null;
+            out_note: string | null;
+          }>('SELECT * FROM eventhub.platform_payment_alerts($1, $2)', [
+            principal.userId,
+            query.status === 'resolved',
+          ]);
+          return {
+            status: 200,
+            body: {
+              data: rows.map((r) => ({
+                id: r.out_id,
+                kind: r.out_kind,
+                organizationName: r.out_organization,
+                eventName: r.out_event,
+                provider: r.out_provider,
+                reference: r.out_reference,
+                expectedAmountRupiah: r.out_expected === null ? null : Number(r.out_expected),
+                reportedAmountRupiah: r.out_reported === null ? null : Number(r.out_reported),
+                raisedAt: r.out_raised_at.toISOString(),
+                resolvedAt: r.out_resolved_at?.toISOString() ?? null,
+                resolvedBy: r.out_resolved_by,
+                note: r.out_note,
+              })),
+            },
+          };
+        });
+      },
+    }),
+
+    defineRoute({
+      method: 'POST',
+      path: '/v1/platform/payment-alerts/:alertId/resolve',
+      operationId: 'resolvePaymentAlert',
+      summary:
+        'Mark a payment alert as dealt with, saying what was done. Changes no order and moves no money. 409 when it already is. Staff only; audited.',
+      tags: ['platform'],
+      requires: 'platform_staff',
+      idempotent: true,
+      schemas: {
+        params: z.object({ alertId: uuid }),
+        body: z
+          .object({
+            note: z
+              .string()
+              .trim()
+              .min(1, 'Say what was done.')
+              .max(500, 'Use at most 500 characters.'),
+          })
+          .strict()
+          .meta({ id: 'ResolvePaymentAlertRequest' }),
+        response: {
+          status: 200,
+          schema: z.object({ resolved: z.literal(true) }).meta({ id: 'ResolvePaymentAlertResult' }),
+        },
+      },
+      async handler({ principal, params, body, correlationId, idempotencyKey, idempotencyScope }) {
+        return asStaff(pool, principal, (client) =>
+          runIdempotentCommand(
+            client,
+            {
+              actorId: principal.userId,
+              scope: idempotencyScope,
+              key: idempotencyKey!,
+              body: { ...body, alertId: params.alertId },
+            },
+            async () => {
+              const { rows } = await client.query<{ outcome: string }>(
+                'SELECT eventhub.platform_resolve_payment_alert($1, $2, $3, $4) AS outcome',
+                [principal.userId, params.alertId, body.note, correlationId],
+              );
+              const outcome = rows[0]!.outcome;
+              if (outcome === 'not_found') throw new AppError('not_found', 'Alert not found.');
+              if (outcome === 'already_resolved') {
+                throw new AppError('conflict', 'This alert has already been dealt with.', {
+                  details: { reason: 'already_resolved' },
+                });
+              }
+              return { status: 200, body: { resolved: true as const } };
+            },
+          ),
+        );
       },
     }),
 

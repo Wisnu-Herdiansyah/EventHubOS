@@ -62,6 +62,29 @@ export async function revokeSupportAccessAction(
   return { ok: true, message: 'Support access is off.' };
 }
 
+/** Staff: marks a payment alert as dealt with (ADR-0089). Moves no money. */
+export async function resolvePaymentAlertAction(
+  _prev: FormState,
+  form: FormData,
+): Promise<FormState> {
+  try {
+    const client = await api();
+    unwrap(
+      await client.POST('/v1/platform/payment-alerts/{alertId}/resolve', {
+        params: {
+          path: { alertId: formText(form, 'alertId') },
+          header: { 'Idempotency-Key': formText(form, 'idempotencyKey') },
+        },
+        body: { note: formText(form, 'note') },
+      }),
+    );
+  } catch (error) {
+    return errorToFormState(error);
+  }
+  revalidatePath('/platform');
+  return { ok: true, message: 'Marked as handled.' };
+}
+
 /** Staff: lifts a bounce suppression by hand (ADR-0043, ADR-0045). */
 export async function liftBounceAction(_prev: FormState, form: FormData): Promise<FormState> {
   const address = formText(form, 'address');

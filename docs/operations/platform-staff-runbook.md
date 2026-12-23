@@ -48,3 +48,15 @@ organization), with the operator's name in `metadata.operator`.
   delivered also lifts it on its own.
 - **Complaint:** the person marked an EventHub email as spam. Staff do not lift complaints.
   Emails the person asks for themselves (password reset, sign-up confirmation) still go.
+
+## Payment alerts (ADR-0089)
+
+**Platform → Payment alerts** lists payments and refunds that need a person. Each says what to do.
+
+1. Find the payment or refund at the payment provider by its reference.
+2. Sort the money out there, or ask the organizer to refund the order from its Tickets page.
+3. Choose **Mark as handled** and write what was done. Leave out buyers' names and addresses.
+
+Marking an alert as handled moves no money. Wrong amounts and unanswered refunds close themselves
+once the refund goes through. Every current staff member with two-step verification is emailed
+about new alerts, so make sure at least one is set up before taking real payments.

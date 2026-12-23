@@ -25,6 +25,8 @@ const CLASSES: Readonly<Record<string, EmailClass>> = {
   tickets_issued: 'requested',
   password_changed: 'transactional', // pragma: allowlist secret
   organization_security_changed: 'transactional',
+  // ADR-0089: EventHub staff, about money that needs a person.
+  payment_alert: 'transactional',
   // ADR-0083: their money and tickets changed.
   order_refunded: 'transactional',
   // ADR-0085: a ticket was given to them, or taken back.

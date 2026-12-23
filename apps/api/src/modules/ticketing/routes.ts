@@ -7,6 +7,7 @@ import {
   createDomainEvent,
   notFound,
   type Actor,
+  type PaymentAlertKind,
   type PaymentEvent,
   type PaymentGateway,
   type RefundEvent,
@@ -592,6 +593,23 @@ async function tellGuestWithdrawn(
   );
 }
 
+/** Tells EventHub staff that a payment or refund needs a person (ADR-0089). */
+async function raisePaymentAlert(
+  client: PoolClient,
+  kind: PaymentAlertKind,
+  provider: string,
+  e: { reference: string; amount: number },
+  correlationId: string,
+): Promise<void> {
+  await client.query('SELECT eventhub.raise_payment_alert($1, $2, $3, $4, $5)', [
+    kind,
+    provider,
+    e.reference,
+    e.amount,
+    correlationId,
+  ]);
+}
+
 async function applyRefundEvent(
   pool: Pool,
   provider: string,
@@ -615,6 +633,14 @@ async function applyRefundEvent(
       e.occurredAt,
     ]);
     const r = rows[0]!;
+    // ADR-0089: money moved, or may have, in a way only a person can sort out.
+    const alert =
+      r.out_result === 'unknown_refund' && e.outcome === 'refund_succeeded'
+        ? 'refund_without_order'
+        : r.out_result === 'refund_mismatch' || r.out_result === 'refund_conflict'
+          ? r.out_result
+          : null;
+    if (alert) await raisePaymentAlert(client, alert, provider, e, correlationId);
     if (!r.out_order_id || !r.out_organization_id || r.out_result === 'ignored') return;
     await setTenantContext(client, r.out_organization_id);
     await audit(
@@ -1861,7 +1887,20 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
               e.amount,
               correlationId,
             ]);
+            await raisePaymentAlert(
+              client,
+              'payment_without_order',
+              gateway.name,
+              e,
+              correlationId,
+            );
             return;
+          }
+          if (
+            e.outcome === 'paid' &&
+            (r.out_result === 'amount_mismatch' || r.out_result === 'checkout_mismatch')
+          ) {
+            await raisePaymentAlert(client, r.out_result, gateway.name, e, correlationId);
           }
           if (!r.out_order_id || !r.out_organization_id || r.out_result === 'ignored') return;
           await setTenantContext(client, r.out_organization_id);

@@ -6,6 +6,7 @@ import {
   createOrgViaApi,
   enableMfaViaApi,
   expectAccessible,
+  mailMessage,
   signIn,
   signInWithCode,
   test,
@@ -140,6 +141,54 @@ test('staff see when a suppressed address will be forgotten (ADR-0074)', async (
   await page.goto(`/platform?address=${encodeURIComponent(complained)}`);
   await expect(card.getByRole('status')).toContainText(
     'EventHub forgets this address on 15 March 2028',
+  );
+  await expectAccessible(page);
+});
+
+test('staff see a payment that needs a person and mark it as handled (ADR-0089)', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const staff = await verifiedAccount('alert-staff');
+  await makeStaff(staff.email);
+  const key = await enableMfaViaApi(staff.token);
+  const reference = `ord-${randomBytes(16).toString('hex')}`;
+  const { default: pg } = await import('pg');
+  const client = new pg.Client({ connectionString: process.env.E2E_FIXTURE_DATABASE_URL });
+  await client.connect();
+  try {
+    await client.query(
+      `SELECT eventhub.raise_payment_alert('payment_without_order', 'in_memory', $1, 75000, 'e2e')`,
+      [reference],
+    );
+  } finally {
+    await client.end();
+  }
+
+  const mail = await mailMessage(staff.email, 'payment_alert');
+  expect(mail.subject).toBe('Payment alert: Payment for an order that is not here');
+
+  await signInWithCode(page, staff.email, key);
+  await page.goto('/platform');
+  const open = page.getByRole('table', { name: 'Open payment alerts' });
+  const row = open.getByRole('row').filter({ hasText: reference });
+  await expect(row).toContainText('Rp 75.000');
+  await expect(row).toContainText('return the money there');
+  await expect(row).toContainText(/\d{2}:\d{2} UTC(?! UTC)/);
+  await expectAccessible(page);
+
+  await row.getByRole('button', { name: 'Mark as handled' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Mark this alert as handled?' });
+  await dialog.getByRole('button', { name: 'Mark as handled' }).click();
+  await expect(dialog.getByText('Say what was done.')).toBeVisible();
+  await dialog.getByLabel('What was done').fill('Returned at the provider');
+  await dialog.getByRole('button', { name: 'Mark as handled' }).click();
+  await expect(page.getByText(reference)).toHaveCount(0);
+
+  await page.getByRole('link', { name: 'Show handled alerts' }).click();
+  const handled = page.getByRole('table', { name: 'Handled payment alerts' });
+  await expect(handled.getByRole('row').filter({ hasText: reference })).toContainText(
+    `Returned at the provider (${staff.email})`,
   );
   await expectAccessible(page);
 });
