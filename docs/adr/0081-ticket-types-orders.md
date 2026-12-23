@@ -110,7 +110,7 @@ application role only.
 - Ticket emails and QR codes for paid orders; paid orders do not create registrations yet
   (built in ADR-0082).
 - Refunds (built for organizers in ADR-0083), cancellations by the buyer, and partial payments.
-- How long order data is kept (open decision D15). Until then orders are kept, and they are not
+- How long order data is kept: closed by ADR-0086. When this was written (open decision D15): Until then orders are kept, and they are not
   touched by attendee-data erasure (ADR-0074).
 
 ## Tests

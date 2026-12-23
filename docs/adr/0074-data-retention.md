@@ -126,6 +126,8 @@ within these 24 months. Audit entries already hold no attendee details (ADR-0067
 - The suppression periods (above) are part of the lawyer's review too.
 - Backups keep erased data for up to 7 days (ADR-0073).
 
+- Ticket orders have their own periods (ADR-0086).
+
 ## Consequences
 
 - Organizers who run a yearly event and want last year's list choose 24 months.

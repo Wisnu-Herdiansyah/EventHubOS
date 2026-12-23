@@ -79,7 +79,7 @@ separately, and the free sign-up form still showed next to the tickets when they
 - Naming each guest (built later in ADR-0085).
 - Refunds (whole orders built in ADR-0083) and cancelling a single ticket; cancelling the holder's registration refuses all of
   their tickets at the door.
-- The Xendit adapter (D2) and order data retention (D15). Ticket rows hold no personal data; once
+- The Xendit adapter (D2) and order data retention (D15, since closed by ADR-0086). Ticket rows hold no personal data; once
   the holder's registration data is erased (ADR-0074), the door no longer shows or admits them.
 
 ## Tests
@@ -102,4 +102,4 @@ separately, and the free sign-up form still showed next to the tickets when they
 ## Consequences
 
 - The paid journey is complete on the in-memory gateway: pay, receive tickets, get in.
-- Real sales still need the Xendit adapter (D2), and order retention (D15) before launch.
+- Real sales still need the Xendit adapter (D2), and order retention (D15, since closed by ADR-0086) before launch.

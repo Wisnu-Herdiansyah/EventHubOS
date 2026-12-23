@@ -21449,10 +21449,16 @@
             "type": "string"
           },
           "buyerName": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "buyerEmail": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "status": {
             "type": "string",

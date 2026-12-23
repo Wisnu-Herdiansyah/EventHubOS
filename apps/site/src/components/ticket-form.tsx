@@ -211,6 +211,8 @@ export function TicketForm({
       ) : null}
       <p className="site-help">
         Your tickets are held for 15 minutes while you pay. Refunds cannot be requested online yet.
+        Your name and email are kept with a paid order for 5 years, and an order you do not pay is
+        deleted after 30 days.
       </p>
       <div>
         <Submit />

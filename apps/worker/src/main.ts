@@ -217,7 +217,8 @@ async function applyRetention(): Promise<void> {
   lastRetentionAt = Date.now();
   try {
     const pass = await runRetentionOnce(pool);
-    const purged = Object.values(pass.purged).reduce((n, v) => n + v, 0);
+    const rest = [...Object.values(pass.purged), ...Object.values(pass.orders)];
+    const purged = rest.reduce((n, v) => n + v, 0);
     // Counts only: never who was erased.
     if (pass.erased + purged > 0) logger.info({ ...pass }, 'retention pass');
   } catch (error) {

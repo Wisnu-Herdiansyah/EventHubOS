@@ -2930,8 +2930,8 @@ export interface components {
         TicketOrder: {
             id: string;
             reference: string;
-            buyerName: string;
-            buyerEmail: string;
+            buyerName: string | null;
+            buyerEmail: string | null;
             /** @enum {string} */
             status: "awaiting_payment" | "paid" | "expired" | "failed" | "needs_review" | "refund_pending" | "refunded";
             amountRupiah: number;
