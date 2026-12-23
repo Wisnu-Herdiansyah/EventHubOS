@@ -71,6 +71,42 @@ export function refundFailureText(reason: RefundFailure | null): string {
   return `The refund did not go through: ${why}. The buyer still has their tickets.`;
 }
 
+const orderCount = (n: number) => (n === 1 ? '1 order' : `${n} orders`);
+
+/** What a run of refunds for a cancelled event came to (ADR-0084). */
+export function eventRefundResult(run: {
+  remaining: number;
+  stopped: 'insufficient_balance' | 'payment_provider_unavailable' | null;
+  refunds: { toRefund: { orders: number }; failed: number };
+}): { tone: 'success' | 'warning'; message: string } {
+  const left = orderCount(run.refunds.toRefund.orders);
+  if (run.stopped === 'insufficient_balance') {
+    return {
+      tone: 'warning',
+      message: `Stopped: your account with the payment provider does not have enough balance. Add money there, then carry on. Still to refund: ${left}.`,
+    };
+  }
+  if (run.stopped === 'payment_provider_unavailable') {
+    return {
+      tone: 'warning',
+      message: `Stopped: the payment provider is not answering. Try again in a few minutes; no buyer is refunded twice. Still to refund: ${left}.`,
+    };
+  }
+  if (run.remaining > 0) {
+    return { tone: 'warning', message: `Stopped early. Still to refund: ${left}.` };
+  }
+  if (run.refunds.failed > 0) {
+    return {
+      tone: 'warning',
+      message: `${orderCount(run.refunds.failed)} could not be refunded. The Orders table says why. The rest were sent to the payment provider.`,
+    };
+  }
+  return {
+    tone: 'success',
+    message: 'All refunds were sent. Each buyer gets an email when the payment provider confirms.',
+  };
+}
+
 const CURSOR = /^[A-Za-z0-9_-]{1,200}$/;
 
 /** The orders page cursor from the address; anything else starts from the first page. */

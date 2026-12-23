@@ -24,7 +24,8 @@ import { definePublicRoute, defineRoute, type AnyRoute } from '../../http/route.
 import { uuid } from '../../http/schemas.ts';
 import { decodeCursor, encodeCursor, slugSchema } from '../event/routes.ts';
 import { emailSchema } from '../identity/password.ts';
-import { withOrganization } from '../tenancy/access.ts';
+import type { Principal } from '../identity/authenticator.ts';
+import { withOrganization, type OrganizationAccess } from '../tenancy/access.ts';
 
 /**
  * Paid tickets (ADR-0081, building on ADR-0070). Organizers define ticket types; buyers order on
@@ -140,6 +141,32 @@ const refundSchema = z
   })
   .meta({ id: 'TicketOrderRefund' });
 type RefundDto = z.infer<typeof refundSchema>;
+
+/** Orders of a cancelled event refunded per call (ADR-0084): each is a call to the provider. */
+export const REFUND_BATCH = 10;
+const eventRefundsSchema = z
+  .object({
+    /** Paid orders a run would refund now, including those whose last refund failed. */
+    toRefund: z.object({ orders: z.number().int(), amountRupiah: z.number().int() }),
+    /** Taken by the provider, not confirmed yet. */
+    underWay: z.number().int(),
+    refunded: z.number().int(),
+    /** Of toRefund: the last refund did not go through. */
+    failed: z.number().int(),
+    /** Paid through another payment provider: refunded there, not here. */
+    elsewhere: z.number().int(),
+  })
+  .meta({ id: 'EventRefunds' });
+const refundRunSchema = z
+  .object({
+    runStartedAt: z.iso.datetime(),
+    /** Orders this run has not tried yet. */
+    remaining: z.number().int(),
+    /** Why the run cannot go on for now, or null. */
+    stopped: z.enum(['insufficient_balance', 'payment_provider_unavailable']).nullable(),
+    refunds: eventRefundsSchema,
+  })
+  .meta({ id: 'EventRefundRun' });
 const orderSchema = z
   .object({
     id: z.string(),
@@ -311,6 +338,194 @@ async function audit(
     correlationId,
     metadata,
   });
+}
+
+interface RefundRules {
+  gateway: PaymentGateway;
+  feeRule: 'return' | 'keep';
+}
+interface RefundScope {
+  pool: Pool;
+  principal: Principal;
+  organizationId: string;
+}
+
+/** What refunds need from configuration (ADR-0083), or a 409: they are off without it. */
+function refundRules(s: TicketingSettings): RefundRules {
+  if (!s.gateway || !s.refundPlatformFee) {
+    throw new AppError('conflict', 'Refunds are not available on this EventHub yet.', {
+      details: { reason: 'refunds_unavailable' },
+    });
+  }
+  return { gateway: s.gateway, feeRule: s.refundPlatformFee };
+}
+
+const forRefunds = <T>(
+  s: RefundScope,
+  fn: (client: PoolClient, access: OrganizationAccess) => Promise<T>,
+) => withOrganization(s.pool, s.principal, s.organizationId, 'billing.manage', fn);
+
+/** Decides an order's refund and stops its tickets; finds the one under way or done, if any. */
+async function requestRefund(
+  client: PoolClient,
+  access: OrganizationAccess,
+  rules: RefundRules,
+  at: { eventId: string; orderId: string },
+  correlationId: string,
+  metadata: Record<string, unknown> = {},
+): Promise<{ outcome: string; refundId: string | null }> {
+  const { rows } = await client.query<{ out_outcome: string; out_refund_id: string | null }>(
+    'SELECT * FROM eventhub.request_order_refund($1, $2, $3, $4, $5)',
+    [at.eventId, at.orderId, access.userId, rules.gateway.name, rules.feeRule === 'return'],
+  );
+  const r = rows[0]!;
+  if (r.out_outcome === 'requested') {
+    await audit(
+      client,
+      access.organizationId,
+      { type: 'user', id: access.userId },
+      'ticket_order.refund_requested',
+      'ticket_order',
+      at.orderId,
+      correlationId,
+      { eventId: at.eventId, refundId: r.out_refund_id, platformFee: rules.feeRule, ...metadata },
+    );
+  }
+  return { outcome: r.out_outcome, refundId: r.out_refund_id };
+}
+
+/**
+ * Sends a refund the provider has not taken yet; does nothing for any other. The provider is
+ * called outside any transaction, and the reference makes it safe to send again after an unknown
+ * outcome: the provider refunds once.
+ */
+async function sendRefund(
+  scope: RefundScope,
+  rules: RefundRules,
+  at: { eventId: string; orderId: string; refundId: string },
+  correlationId: string,
+): Promise<'ok' | 'no_answer' | RefundRefused['reason']> {
+  const { gateway } = rules;
+  const unsent = await forRefunds(scope, async (client, access) => {
+    const { rows } = await client.query<{
+      reference: string;
+      amount_rupiah: string;
+      platform_fee_returned_rupiah: string;
+      provider_checkout_id: string;
+      provider_account_id: string;
+    }>(
+      `SELECT f.reference, f.amount_rupiah, f.platform_fee_returned_rupiah,
+              o.provider_checkout_id, s.provider_account_id
+         FROM eventhub.ticket_refund f
+         JOIN eventhub.ticket_order o ON o.id = f.order_id AND o.organization_id = f.organization_id
+         JOIN eventhub.seller_account s ON s.organization_id = f.organization_id
+        WHERE f.organization_id = $1 AND f.id = $2
+          AND f.status = 'pending' AND f.provider_refund_id IS NULL`,
+      [access.organizationId, at.refundId],
+    );
+    return rows[0] ?? null;
+  });
+  if (!unsent) return 'ok';
+  let sent: { providerRefundId: string } | RefundRefused;
+  try {
+    sent = await gateway.createRefund({
+      reference: unsent.reference,
+      sellerAccountId: unsent.provider_account_id,
+      providerCheckoutId: unsent.provider_checkout_id,
+      amount: Number(unsent.amount_rupiah),
+      platformFeeReturned: Number(unsent.platform_fee_returned_rupiah),
+    });
+  } catch (error) {
+    if (error instanceof InvalidPaymentRequest) throw error; // a bug: surfaces as 500
+    if (!(error instanceof RefundRefused)) return 'no_answer';
+    sent = error;
+  }
+  await forRefunds(scope, async (client, access) => {
+    if (!(sent instanceof RefundRefused)) {
+      await client.query('SELECT eventhub.record_refund_sent($1, $2)', [
+        at.refundId,
+        sent.providerRefundId,
+      ]);
+      return;
+    }
+    const { rows } = await client.query<{ result: string }>(
+      'SELECT eventhub.refuse_order_refund($1, $2) AS result',
+      [at.refundId, sent.reason],
+    );
+    if (rows[0]!.result !== 'refund_failed') return;
+    await audit(
+      client,
+      access.organizationId,
+      SYSTEM,
+      'ticket_order.refund_failed',
+      'ticket_order',
+      at.orderId,
+      correlationId,
+      {
+        eventId: at.eventId,
+        refundId: at.refundId,
+        provider: gateway.name,
+        reason: sent.reason,
+      },
+    );
+  });
+  return sent instanceof RefundRefused ? sent.reason : 'ok';
+}
+
+/** Paid orders of event $2 with their latest refund, `f`. */
+const PAID_ORDERS = `
+  FROM eventhub.ticket_order o
+  LEFT JOIN LATERAL (SELECT f.status, f.provider_refund_id, f.requested_at
+                       FROM eventhub.ticket_refund f
+                      WHERE f.order_id = o.id AND f.organization_id = o.organization_id
+                      ORDER BY f.requested_at DESC, f.id LIMIT 1) f ON true
+ WHERE o.organization_id = $1 AND o.event_id = $2 AND o.status IN ('paid', 'needs_review')`;
+/** Needs a refund now: never asked for, failed, or never taken by the provider. */
+const NEEDS_REFUND = `(o.refunded_at IS NULL AND o.provider = $3
+  AND (f.status IS NULL OR f.status = 'failed'
+       OR (f.status = 'pending' AND f.provider_refund_id IS NULL)))`;
+const UNREFUNDED_ORDERS = `${PAID_ORDERS} AND ${NEEDS_REFUND}`;
+/** Leaves out what already failed since the run started, $4, so a run always ends. */
+const LEFT_IN_RUN = `AND (f.status IS DISTINCT FROM 'failed' OR f.requested_at < $4::timestamptz)`;
+
+async function eventRefunds(
+  client: PoolClient,
+  organizationId: string,
+  eventId: string,
+  rules: RefundRules,
+): Promise<z.infer<typeof eventRefundsSchema>> {
+  const ev = await client.query(
+    'SELECT 1 FROM eventhub.event WHERE organization_id = $1 AND id = $2',
+    [organizationId, eventId],
+  );
+  if (ev.rowCount === 0) throw notFound('Event');
+  const { rows } = await client.query<{
+    orders: number;
+    amount: string;
+    under_way: number;
+    refunded: number;
+    failed: number;
+    elsewhere: number;
+  }>(
+    `SELECT count(*) FILTER (WHERE ${NEEDS_REFUND})::int AS orders,
+            coalesce(sum(o.paid_amount_rupiah) FILTER (WHERE ${NEEDS_REFUND}), 0) AS amount,
+            count(*) FILTER (WHERE f.status = 'pending' AND f.provider_refund_id IS NOT NULL)::int
+              AS under_way,
+            count(*) FILTER (WHERE o.refunded_at IS NOT NULL)::int AS refunded,
+            count(*) FILTER (WHERE f.status = 'failed' AND ${NEEDS_REFUND})::int AS failed,
+            count(*) FILTER (WHERE o.refunded_at IS NULL AND o.provider IS DISTINCT FROM $3)::int
+              AS elsewhere
+     ${PAID_ORDERS}`,
+    [organizationId, eventId, rules.gateway.name],
+  );
+  const r = rows[0]!;
+  return {
+    toRefund: { orders: r.orders, amountRupiah: Number(r.amount) },
+    underWay: r.under_way,
+    refunded: r.refunded,
+    failed: r.failed,
+    elsewhere: r.elsewhere,
+  };
 }
 
 /** Records what the provider said about a refund, and tells the buyer when it was made. */
@@ -993,143 +1208,157 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
       idempotent: true,
       schemas: { params: orderParams, response: { status: 200, schema: refundSchema } },
       async handler({ principal, params, correlationId, idempotencyKey, idempotencyScope }) {
-        const gateway = settings.gateway;
-        const feeRule = settings.refundPlatformFee;
-        if (!gateway || !feeRule) {
-          throw new AppError('conflict', 'Refunds are not available on this EventHub yet.', {
-            details: { reason: 'refunds_unavailable' },
-          });
-        }
-        const inOrganization = <T>(
-          fn: (
-            client: PoolClient,
-            access: { organizationId: string; userId: string },
-          ) => Promise<T>,
-        ) => withOrganization(pool, principal, params.organizationId, 'billing.manage', fn);
-
+        const rules = refundRules(settings);
+        const scope = { pool, principal, organizationId: params.organizationId };
         // First the decision, on its own: from here the tickets admit nobody, whatever happens to
         // the provider call. Its key makes a repeated request find the same refund.
-        const decided = await inOrganization((client, access) =>
+        const decided = await forRefunds(scope, (client, access) =>
           runIdempotentCommand(
             client,
             { actorId: principal.userId, scope: idempotencyScope, key: idempotencyKey!, body: {} },
             async () => {
-              const { rows } = await client.query<{
-                out_outcome: string;
-                out_refund_id: string | null;
-              }>('SELECT * FROM eventhub.request_order_refund($1, $2, $3, $4, $5)', [
-                params.eventId,
-                params.orderId,
-                access.userId,
-                gateway.name,
-                feeRule === 'return',
-              ]);
-              const r = rows[0]!;
-              if (r.out_outcome === 'not_found') throw notFound('Order');
-              if (r.out_outcome === 'not_paid') {
+              const r = await requestRefund(client, access, rules, params, correlationId);
+              if (r.outcome === 'not_found') throw notFound('Order');
+              if (r.outcome === 'not_paid') {
                 throw new AppError('conflict', 'Only a paid order can be refunded.', {
                   details: { reason: 'order_not_paid' },
                 });
               }
-              if (!r.out_refund_id) {
+              if (!r.refundId) {
                 throw new AppError(
                   'conflict',
                   'This order was paid through another payment provider. Refund it there.',
                   { details: { reason: 'other_provider' } },
                 );
               }
-              if (r.out_outcome === 'requested') {
-                await audit(
-                  client,
-                  access.organizationId,
-                  { type: 'user', id: access.userId },
-                  'ticket_order.refund_requested',
-                  'ticket_order',
-                  params.orderId,
-                  correlationId,
-                  { eventId: params.eventId, refundId: r.out_refund_id, platformFee: feeRule },
-                );
-              }
-              return { status: 200, body: { refundId: r.out_refund_id } };
+              return { status: 200, body: { refundId: r.refundId } };
             },
           ),
         );
         const { refundId } = decided.body as { refundId: string };
-
-        const unsent = await inOrganization(async (client, access) => {
-          const { rows } = await client.query<{
-            reference: string;
-            amount_rupiah: string;
-            platform_fee_returned_rupiah: string;
-            provider_checkout_id: string;
-            provider_account_id: string;
-          }>(
-            `SELECT f.reference, f.amount_rupiah, f.platform_fee_returned_rupiah,
-                    o.provider_checkout_id, s.provider_account_id
-               FROM eventhub.ticket_refund f
-               JOIN eventhub.ticket_order o ON o.id = f.order_id AND o.organization_id = f.organization_id
-               JOIN eventhub.seller_account s ON s.organization_id = f.organization_id
-              WHERE f.organization_id = $1 AND f.id = $2
-                AND f.status = 'pending' AND f.provider_refund_id IS NULL`,
-            [access.organizationId, refundId],
+        const sent = await sendRefund(scope, rules, { ...params, refundId }, correlationId);
+        if (sent === 'no_answer') {
+          throw new AppError(
+            'service_unavailable',
+            'The payment provider did not answer, so the refund is not confirmed yet. The tickets are on hold. Try again in a moment; the buyer is never refunded twice.',
+            { details: { reason: 'payment_provider_unavailable' } },
           );
-          return rows[0] ?? null;
-        });
-        if (unsent) {
-          // Outside any transaction. The reference makes it safe to send again after an unknown
-          // outcome: the provider refunds once.
-          let sent: { providerRefundId: string } | RefundRefused;
-          try {
-            sent = await gateway.createRefund({
-              reference: unsent.reference,
-              sellerAccountId: unsent.provider_account_id,
-              providerCheckoutId: unsent.provider_checkout_id,
-              amount: Number(unsent.amount_rupiah),
-              platformFeeReturned: Number(unsent.platform_fee_returned_rupiah),
-            });
-          } catch (error) {
-            if (error instanceof InvalidPaymentRequest) throw error; // a bug: surfaces as 500
-            if (!(error instanceof RefundRefused)) {
-              throw new AppError(
-                'service_unavailable',
-                'The payment provider did not answer, so the refund is not confirmed yet. The tickets are on hold. Try again in a moment; the buyer is never refunded twice.',
-                { details: { reason: 'payment_provider_unavailable' } },
-              );
-            }
-            sent = error;
-          }
-          await inOrganization(async (client, access) => {
-            if (!(sent instanceof RefundRefused)) {
-              await client.query('SELECT eventhub.record_refund_sent($1, $2)', [
-                refundId,
-                sent.providerRefundId,
-              ]);
-              return;
-            }
-            const { rows } = await client.query<{ result: string }>(
-              'SELECT eventhub.refuse_order_refund($1, $2) AS result',
-              [refundId, sent.reason],
-            );
-            if (rows[0]!.result !== 'refund_failed') return;
-            await audit(
-              client,
-              access.organizationId,
-              SYSTEM,
-              'ticket_order.refund_failed',
-              'ticket_order',
-              params.orderId,
-              correlationId,
-              { eventId: params.eventId, refundId, provider: gateway.name, reason: sent.reason },
-            );
-          });
         }
-        return inOrganization(async (client, access) => {
+        return forRefunds(scope, async (client, access) => {
           const { rows } = await client.query<{ refund: RefundDto }>(
             `SELECT ${REFUND_JSON} AS refund FROM eventhub.ticket_order o
               WHERE o.organization_id = $1 AND o.id = $2`,
             [access.organizationId, params.orderId],
           );
           return { status: 200, body: rows[0]!.refund };
+        });
+      },
+    }),
+
+    // ADR-0084: a cancelled event's orders, all together.
+    defineRoute({
+      method: 'GET',
+      path: '/v1/organizations/:organizationId/events/:eventId/refunds',
+      operationId: 'getEventRefunds',
+      summary:
+        'How far refunding an event’s paid orders is: counts and amounts, no buyer data (ADR-0084). billing.manage.',
+      tags: ['ticketing'],
+      requires: 'billing.manage',
+      idempotent: false,
+      schemas: { params: eventParams, response: { status: 200, schema: eventRefundsSchema } },
+      async handler({ principal, params }) {
+        const rules = refundRules(settings);
+        return forRefunds(
+          { pool, principal, organizationId: params.organizationId },
+          async (client, access) => ({
+            status: 200,
+            body: await eventRefunds(client, access.organizationId, params.eventId, rules),
+          }),
+        );
+      },
+    }),
+    defineRoute({
+      method: 'POST',
+      path: '/v1/organizations/:organizationId/events/:eventId/refunds',
+      operationId: 'refundCancelledEvent',
+      summary:
+        'Refund the paid orders of a cancelled event, a few per call (ADR-0084). Owners and billing admins only (billing.manage). Send back runStartedAt and repeat until remaining is 0 or stopped says why; orders that fail are not tried again in the same run. 409 when the event is not cancelled.',
+      tags: ['ticketing'],
+      requires: 'billing.manage',
+      idempotent: false,
+      idempotencyExempt:
+        'Each order has at most one refund under way or done, and a refund is sent again under its own reference: a repeat carries on, and no buyer is refunded twice.',
+      schemas: {
+        params: eventParams,
+        body: z
+          .object({
+            /** From the first answer of this run; left out to start one. */
+            runStartedAt: z.iso.datetime().optional(),
+          })
+          .strict(),
+        response: { status: 200, schema: refundRunSchema },
+      },
+      async handler({ principal, params, body, correlationId }) {
+        const rules = refundRules(settings);
+        const scope = { pool, principal, organizationId: params.organizationId };
+        const run = await forRefunds(scope, async (client, access) => {
+          const ev = await client.query<{ cancelled: boolean; now: Date }>(
+            `SELECT cancelled_at IS NOT NULL AS cancelled, now() AS now FROM eventhub.event
+              WHERE organization_id = $1 AND id = $2`,
+            [access.organizationId, params.eventId],
+          );
+          if (!ev.rows[0]) throw notFound('Event');
+          if (!ev.rows[0].cancelled) {
+            throw new AppError(
+              'conflict',
+              'Only a cancelled event’s orders can be refunded together.',
+              {
+                details: { reason: 'event_not_cancelled' },
+              },
+            );
+          }
+          const startedAt = body.runStartedAt ?? ev.rows[0].now.toISOString();
+          const { rows } = await client.query<{ id: string }>(
+            `SELECT o.id ${UNREFUNDED_ORDERS} ${LEFT_IN_RUN}
+              ORDER BY o.paid_at, o.id LIMIT ${REFUND_BATCH}`,
+            [access.organizationId, params.eventId, rules.gateway.name, startedAt],
+          );
+          return { startedAt, orderIds: rows.map((r) => r.id) };
+        });
+        // One order at a time, each decided and sent on its own: whatever stops this, every order
+        // is either refunded, under way, or still to do.
+        let stopped: 'insufficient_balance' | 'payment_provider_unavailable' | null = null;
+        for (const orderId of run.orderIds) {
+          const at = { eventId: params.eventId, orderId };
+          const r = await forRefunds(scope, (client, access) =>
+            requestRefund(client, access, rules, at, correlationId, { eventCancelled: true }),
+          );
+          if (!r.refundId) continue;
+          const sent = await sendRefund(
+            scope,
+            rules,
+            { ...at, refundId: r.refundId },
+            correlationId,
+          );
+          // The next orders would meet the same answer.
+          if (sent === 'no_answer') stopped = 'payment_provider_unavailable';
+          if (sent === 'insufficient_balance') stopped = 'insufficient_balance';
+          if (stopped) break;
+        }
+        return forRefunds(scope, async (client, access) => {
+          const left = await client.query<{ n: number }>(
+            `SELECT count(*)::int AS n ${UNREFUNDED_ORDERS} ${LEFT_IN_RUN}`,
+            [access.organizationId, params.eventId, rules.gateway.name, run.startedAt],
+          );
+          return {
+            status: 200,
+            body: {
+              runStartedAt: run.startedAt,
+              remaining: left.rows[0]!.n,
+              stopped,
+              refunds: await eventRefunds(client, access.organizationId, params.eventId, rules),
+            },
+          };
         });
       },
     }),

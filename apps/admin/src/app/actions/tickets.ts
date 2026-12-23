@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { api, unwrap } from '@/lib/api';
+import type { components } from '@/lib/api-types';
 import { errorToFormState, type FormState } from '@/lib/errors';
 import { formText, submittedValues } from '@/lib/form-data';
 import { parseRupiah, refundFailureText } from '@/lib/tickets';
@@ -178,4 +179,31 @@ export async function refundOrderAction(_prev: FormState, form: FormData): Promi
     return { ok: false, message: refundFailureText(refund.failureReason) };
   }
   redirect(`${ticketsPage(at.organizationId, at.eventId, 'refund')}&order=${orderId}`);
+}
+
+export type RefundRun = components['schemas']['EventRefundRun'];
+
+/**
+ * One step of refunding a cancelled event's orders (ADR-0084, billing.manage): a few orders, then
+ * how far it is. The form calls it again until nothing is left or the run stopped.
+ */
+export async function refundEventAction(
+  organizationId: string,
+  eventId: string,
+  runStartedAt: string | null,
+): Promise<{ ok: true; run: RefundRun } | { ok: false; message: string }> {
+  const failed = { ok: false, message: 'Something went wrong. Please try again.' } as const;
+  if (!UUID.test(organizationId) || !UUID.test(eventId)) return failed;
+  try {
+    const client = await api();
+    const run = unwrap(
+      await client.POST('/v1/organizations/{organizationId}/events/{eventId}/refunds', {
+        params: { path: { organizationId, eventId } },
+        body: runStartedAt ? { runStartedAt } : {},
+      }),
+    );
+    return { ok: true, run };
+  } catch (error) {
+    return { ok: false, message: errorToFormState(error).message ?? failed.message };
+  }
 }

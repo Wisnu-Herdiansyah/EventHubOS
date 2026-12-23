@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { parseOrderCursor, parseRupiah, rupiah, refundFailureText } from './tickets';
+import {
+  eventRefundResult,
+  parseOrderCursor,
+  parseRupiah,
+  rupiah,
+  refundFailureText,
+} from './tickets';
 
 describe('rupiah', () => {
   it('shows whole rupiah with Indonesian grouping', () => {
@@ -42,6 +48,34 @@ describe('refundFailureText', () => {
     expect(refundFailureText('insufficient_balance')).toMatch(/not have enough balance.*still has/);
     expect(refundFailureText('refused')).toMatch(/provider refused it/);
     expect(refundFailureText('provider_failed')).toMatch(/could not send the money/);
+  });
+});
+
+describe('eventRefundResult', () => {
+  const run = (over: object = {}) =>
+    eventRefundResult({
+      remaining: 0,
+      stopped: null,
+      refunds: { toRefund: { orders: 0 }, failed: 0 },
+      ...over,
+    });
+
+  it('says whether everything was sent, and what is left when it was not', () => {
+    expect(run()).toMatchObject({ tone: 'success', message: expect.stringMatching(/All refunds/) });
+    const left = { refunds: { toRefund: { orders: 3 }, failed: 1 }, remaining: 2 };
+    for (const [stopped, text] of [
+      ['insufficient_balance', /not have enough balance.*Still to refund: 3 orders/],
+      ['payment_provider_unavailable', /not answering.*Still to refund: 3 orders/],
+      [null, /Stopped early.*3 orders/],
+    ] as const) {
+      expect(run({ ...left, stopped })).toMatchObject({
+        tone: 'warning',
+        message: expect.stringMatching(text),
+      });
+    }
+    expect(run({ refunds: { toRefund: { orders: 1 }, failed: 1 } }).message).toMatch(
+      /^1 order could not be refunded/,
+    );
   });
 });
 
