@@ -1,0 +1,536 @@
+import { randomBytes, randomUUID, createHmac } from 'node:crypto';
+import type { FastifyInstance, InjectOptions } from 'fastify';
+import {
+  createFixtureEvent,
+  createFixtureOrganization,
+  createFixtureUser,
+  createTestPools,
+  type FixtureUser,
+} from '@eventhub/db/testing';
+import {
+  InMemoryEmailSender,
+  InMemoryPaymentGateway,
+  type Refund,
+  type RefundRequest,
+} from '@eventhub/kernel';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { Argon2idPasswordHasher } from '../../apps/api/src/adapters/argon2id-password-hasher.ts';
+import { buildApp } from '../../apps/api/src/app.ts';
+import { DatabaseSessionAuthenticator } from '../../apps/api/src/modules/identity/authenticator.ts';
+import { setPlatformStaff } from '../../apps/api/src/modules/platform/staff-admin.ts';
+import { sendPaymentAlertConsumer } from '../../apps/worker/src/consumers/send-payment-alert-email.ts';
+import { OutboxDispatchPublisher } from '../../apps/worker/src/outbox-dispatch-publisher.ts';
+import { relayOnce } from '../../apps/worker/src/outbox-relay.ts';
+import { raisePaymentAlertsOnce } from '../../apps/worker/src/payment-alerts.ts';
+
+// A test-only signing key for the in-memory gateway: not a secret of any environment.
+const SIGNING_KEY = 'in-memory-gateway-test-signing-key-0089';
+const APP = 'https://admin.example.test';
+
+/** Fails refund calls while `silent`, as a provider that does not answer. */
+class QuietGateway extends InMemoryPaymentGateway {
+  silent = false;
+  override async createRefund(request: RefundRequest): Promise<Refund> {
+    if (this.silent) throw new Error('timeout');
+    return super.createRefund(request);
+  }
+}
+
+interface Alert {
+  id: string;
+  kind: string;
+  organizationName: string | null;
+  eventName: string | null;
+  reference: string;
+  expectedAmountRupiah: number | null;
+  reportedAmountRupiah: number | null;
+  resolvedAt: string | null;
+  resolvedBy: string | null;
+  note: string | null;
+}
+
+/** EventHub staff hear about payments and refunds that need a person (ADR-0089). */
+describe('payment alerts', () => {
+  const pools = createTestPools();
+  const gateway = new QuietGateway(SIGNING_KEY);
+  const inbox = new InMemoryEmailSender();
+  const publisher = new OutboxDispatchPublisher(pools.worker, [
+    sendPaymentAlertConsumer(inbox, { appBaseUrl: APP }),
+  ]);
+  let app: FastifyInstance;
+  let staff: FixtureUser;
+  let ip = 0;
+  const call = (opts: InjectOptions) =>
+    app.inject({ ...opts, remoteAddress: `10.89.${Math.floor(++ip / 250)}.${ip % 250}` });
+  const auth = (u: FixtureUser) => ({ authorization: `Bearer ${u.token}` });
+  const idem = () => ({ 'idempotency-key': `k-${randomUUID()}` });
+  const drain = async () => {
+    for (let i = 0; i < 10; i++) {
+      await relayOnce(pools.worker, publisher, { batchSize: 100, maxAttempts: 5 });
+    }
+  };
+  const withMfa = (u: FixtureUser) =>
+    pools.migrator.query(
+      `INSERT INTO eventhub.auth_mfa_factor (user_id, secret_sealed, status, activated_at)
+       VALUES ($1, $2, 'active', now())`,
+      [u.id, randomBytes(40)],
+    );
+  async function staffMember(mfa = true) {
+    const u = await createFixtureUser(pools.migrator);
+    await setPlatformStaff(pools.migrator, { action: 'grant', email: u.email, operator: 'Test' });
+    if (mfa) await withMfa(u);
+    return u;
+  }
+
+  beforeAll(async () => {
+    app = await buildApp({
+      pool: pools.app,
+      authenticator: new DatabaseSessionAuthenticator(pools.app),
+      passwordHasher: new Argon2idPasswordHasher(),
+      identity: { sessionTtlSeconds: 3600, loginMaxFailures: 5, loginLockSeconds: 900 },
+      logger: false,
+      validateResponses: true,
+      rateLimitPerMinute: 10_000,
+      ticketing: {
+        gateway,
+        platformFee: { basisPoints: 250, flatRupiahPerTicket: 1_000 },
+        refundPlatformFee: 'return',
+        publicSiteUrl: 'https://{handle}.events.example.test',
+      },
+    });
+    staff = await staffMember();
+  });
+  afterAll(async () => {
+    await app.close();
+    await pools.end();
+  });
+
+  /** A published public event. */
+  async function event() {
+    const owner = await createFixtureUser(pools.migrator);
+    const orgId = await createFixtureOrganization(pools.migrator, owner.id);
+    const eventId = await createFixtureEvent(pools.migrator, orgId, owner.id);
+    const handle = `p-${randomUUID().slice(0, 8)}`;
+    await pools.migrator.query(
+      'UPDATE eventhub.organization SET public_handle = $2 WHERE id = $1',
+      [orgId, handle],
+    );
+    const { rows } = await pools.migrator.query<{ slug: string }>(
+      `UPDATE eventhub.event SET lifecycle = 'published', settings = $2 WHERE id = $1 RETURNING slug`,
+      [
+        eventId,
+        JSON.stringify({
+          visibility: 'public',
+          legal: { privacyPolicyUrl: 'https://example.com/privacy' },
+        }),
+      ],
+    );
+    const slug = rows[0]!.slug;
+    const base = `/v1/organizations/${orgId}/events/${eventId}`;
+    return {
+      owner,
+      orgId,
+      eventId,
+      handle,
+      slug,
+      base,
+      publicBase: `/v1/public/sites/${handle}/events/${slug}`,
+    };
+  }
+  type E = Awaited<ReturnType<typeof event>>;
+
+  async function selling(e: E) {
+    const res = await call({
+      method: 'POST',
+      url: `/v1/organizations/${e.orgId}/payments/seller-account`,
+      headers: { ...auth(e.owner), ...idem() },
+    });
+    expect(res.statusCode).toBe(200);
+  }
+
+  async function addType(e: E, name: string, priceRupiah: number, quantity: number) {
+    const res = await call({
+      method: 'POST',
+      url: `${e.base}/ticket-types`,
+      headers: { ...auth(e.owner), ...idem() },
+      payload: { name, priceRupiah, quantity },
+    });
+    expect(res.statusCode, res.body).toBe(201);
+    return res.json<{ id: string }>();
+  }
+
+  async function order(
+    e: E,
+    lines: Array<{ ticketTypeId: string; quantity: number }>,
+    email = `buyer-${randomUUID().slice(0, 6)}@example.test`,
+  ) {
+    const res = await call({
+      method: 'POST',
+      url: `${e.publicBase}/orders`,
+      payload: {
+        checkoutKey: randomUUID(),
+        name: 'Ayu Lestari',
+        email,
+        privacyConsent: true,
+        lines,
+      },
+    });
+    expect(res.statusCode, res.body).toBe(201);
+    return { reference: res.json<{ reference: string }>().reference, email };
+  }
+
+  async function deliver(message: object) {
+    const body = JSON.stringify({
+      id: `evt_${randomUUID()}`,
+      occurred_at: new Date().toISOString(),
+      ...message,
+    });
+    const ts = String(Math.floor(Date.now() / 1000));
+    const send = () =>
+      call({
+        method: 'POST',
+        url: '/v1/webhooks/payments',
+        headers: {
+          'content-type': 'application/json',
+          'x-in-memory-signature': createHmac('sha256', SIGNING_KEY)
+            .update(`${ts}.${body}`)
+            .digest('hex'),
+          'x-in-memory-timestamp': ts,
+        },
+        payload: body,
+      });
+    expect((await send()).statusCode).toBe(204);
+    return send;
+  }
+  const checkoutOf = async (reference: string) =>
+    (
+      await pools.migrator.query<{ id: string; checkout: string }>(
+        `SELECT id, provider_checkout_id AS checkout FROM eventhub.ticket_order
+          WHERE reference = $1`,
+        [reference],
+      )
+    ).rows[0]!;
+  /** An order of two 100,000 tickets, awaiting payment. */
+  async function newOrder() {
+    const e = await event();
+    await selling(e);
+    const type = await addType(e, 'Regular', 100_000, 10);
+    const o = await order(e, [{ ticketTypeId: type.id, quantity: 2 }]);
+    const { id, checkout } = await checkoutOf(o.reference);
+    const paid = (over: object = {}) =>
+      deliver({
+        type: 'paid',
+        reference: o.reference,
+        checkout_id: checkout,
+        amount: 200_000,
+        ...over,
+      });
+    return { e, ...o, orderId: id, paid };
+  }
+  const refund = (e: E, orderId: string) =>
+    call({
+      method: 'POST',
+      url: `${e.base}/orders/${orderId}/refund`,
+      headers: { ...auth(e.owner), ...idem() },
+    });
+  const refundOf = async (orderId: string) =>
+    (
+      await pools.migrator.query<{ id: string; reference: string }>(
+        `SELECT id, reference FROM eventhub.ticket_refund WHERE order_id = $1
+          ORDER BY requested_at DESC LIMIT 1`,
+        [orderId],
+      )
+    ).rows[0]!;
+  const refundWebhook = async (
+    reference: string,
+    outcome: 'refund_succeeded' | 'refund_failed',
+    over: object = {},
+  ) =>
+    deliver({
+      ...(JSON.parse(gateway.refundWebhookFor(reference, outcome, new Date()).body) as object),
+      id: `evt_${randomUUID()}`,
+      ...over,
+    });
+  const list = (as: FixtureUser, status = 'open') =>
+    call({ method: 'GET', url: `/v1/platform/payment-alerts?status=${status}`, headers: auth(as) });
+  const alertsFor = async (reference: string, status = 'open') => {
+    const res = await list(staff, status);
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json<{ data: Alert[] }>().data.filter((a) => a.reference === reference);
+  };
+  const resolve = (id: string, note: string, as = staff, key = idem()) =>
+    call({
+      method: 'POST',
+      url: `/v1/platform/payment-alerts/${id}/resolve`,
+      headers: { ...auth(as), ...key },
+      payload: { note },
+    });
+  const mailsAbout = (text: string, to = staff.email) =>
+    inbox.sent.filter(
+      (m) => m.to === to && m.template === 'payment_alert' && m.text.includes(text),
+    );
+  const age = (refundId: string, interval: string) =>
+    pools.migrator.query(
+      'UPDATE eventhub.ticket_refund SET requested_at = now() - $2::interval WHERE id = $1',
+      [refundId, interval],
+    );
+
+  it('raises nothing when a payment and its refund go as they should', async () => {
+    const o = await newOrder();
+    await o.paid();
+    expect((await refund(o.e, o.orderId)).statusCode).toBeLessThan(300);
+    const r = await refundOf(o.orderId);
+    await refundWebhook(r.reference, 'refund_succeeded');
+    expect(await alertsFor(o.reference)).toEqual([]);
+    expect(await alertsFor(r.reference)).toEqual([]);
+  });
+
+  it('tells staff about money for an order that is not here, once per payment', async () => {
+    const reference = `ord-${randomUUID().replaceAll('-', '')}`;
+    const again = await deliver({
+      type: 'paid',
+      reference,
+      checkout_id: 'chk_gone',
+      amount: 75_000,
+    });
+    expect((await again()).statusCode).toBe(204);
+    // Not money: nothing to alert about.
+    await deliver({
+      type: 'expired',
+      reference: `ord-${'e'.repeat(32)}`,
+      checkout_id: 'chk_gone',
+      amount: 1,
+    });
+    expect(await alertsFor(`ord-${'e'.repeat(32)}`)).toEqual([]);
+    expect(await alertsFor(reference)).toMatchObject([
+      {
+        kind: 'payment_without_order',
+        organizationName: null,
+        eventName: null,
+        expectedAmountRupiah: null,
+        reportedAmountRupiah: 75_000,
+      },
+    ]);
+    await drain();
+    const sent = mailsAbout(reference);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.subject).toBe('Payment alert: Payment for an order that is not here');
+    expect(sent[0]!.text).toContain('Rp 75.000');
+    expect(sent[0]!.text).toContain(`${APP}/platform#payment-alerts-heading`);
+  });
+
+  it('emails only current staff with two-step verification', async () => {
+    const noMfa = await staffMember(false);
+    const former = await staffMember();
+    await setPlatformStaff(pools.migrator, {
+      action: 'revoke',
+      email: former.email,
+      operator: 'Test',
+    });
+    const o = await newOrder();
+    await o.paid({ amount: 150_000 });
+    await drain();
+    expect(mailsAbout(o.reference)).toHaveLength(1);
+    for (const u of [noMfa, former, o.e.owner]) {
+      expect(mailsAbout(o.reference, u.email)).toEqual([]);
+    }
+  });
+
+  it('shows a wrong amount without the buyer, and closes it once the order is refunded', async () => {
+    const o = await newOrder();
+    await o.paid({ amount: 150_000 });
+    const res = await list(staff);
+    expect(res.body).not.toContain(o.email);
+    expect(res.body).not.toContain('Ayu Lestari');
+    expect(await alertsFor(o.reference)).toMatchObject([
+      {
+        kind: 'amount_mismatch',
+        organizationName: expect.any(String) as string,
+        eventName: expect.any(String) as string,
+        expectedAmountRupiah: 200_000,
+        reportedAmountRupiah: 150_000,
+      },
+    ]);
+    await refund(o.e, o.orderId);
+    const r = await refundOf(o.orderId);
+    await refundWebhook(r.reference, 'refund_failed');
+    expect(await alertsFor(o.reference)).toHaveLength(1);
+    await refund(o.e, o.orderId);
+    await refundWebhook((await refundOf(o.orderId)).reference, 'refund_succeeded');
+    expect(await alertsFor(o.reference)).toEqual([]);
+    expect(await alertsFor(o.reference, 'resolved')).toMatchObject([
+      { resolvedBy: null, note: null, resolvedAt: expect.any(String) as string },
+    ]);
+  });
+
+  it('raises a payment through another checkout, but not one that merely expired there', async () => {
+    const o = await newOrder();
+    await deliver({
+      type: 'expired',
+      reference: o.reference,
+      checkout_id: 'chk_other',
+      amount: 200_000,
+    });
+    expect(await alertsFor(o.reference)).toEqual([]);
+    await o.paid({ checkout_id: 'chk_other' });
+    expect(await alertsFor(o.reference)).toMatchObject([{ kind: 'checkout_mismatch' }]);
+  });
+
+  it('raises refunds that do not match, were not asked for, or may have been paid twice', async () => {
+    const o = await newOrder();
+    await o.paid();
+    await refund(o.e, o.orderId);
+    const first = await refundOf(o.orderId);
+    await refundWebhook(first.reference, 'refund_succeeded', { amount: 1 });
+    expect(await alertsFor(first.reference)).toMatchObject([
+      { kind: 'refund_mismatch', expectedAmountRupiah: 200_000, reportedAmountRupiah: 1 },
+    ]);
+    await refundWebhook(first.reference, 'refund_failed');
+    await refund(o.e, o.orderId);
+    await refundWebhook(first.reference, 'refund_succeeded');
+    expect((await alertsFor(first.reference)).map((a) => a.kind).sort()).toEqual([
+      'refund_conflict',
+      'refund_mismatch',
+    ]);
+    const unknown = `rfd-${randomUUID().replaceAll('-', '')}`;
+    await refundWebhook(first.reference, 'refund_failed', { reference: unknown });
+    expect(await alertsFor(unknown)).toEqual([]);
+    await refundWebhook(first.reference, 'refund_succeeded', { reference: unknown });
+    expect(await alertsFor(unknown)).toMatchObject([
+      { kind: 'refund_without_order', organizationName: null },
+    ]);
+  });
+
+  it('raises a silent refund after a day, or a week once the provider took it, and closes it when settled', async () => {
+    const lost = await newOrder();
+    await lost.paid();
+    gateway.silent = true;
+    await refund(lost.e, lost.orderId);
+    gateway.silent = false;
+    const taken = await newOrder();
+    await taken.paid();
+    await refund(taken.e, taken.orderId);
+    const [l, t] = [await refundOf(lost.orderId), await refundOf(taken.orderId)];
+
+    await age(l.id, '23 hours');
+    await age(t.id, '6 days');
+    await raisePaymentAlertsOnce(pools.worker);
+    expect(await alertsFor(l.reference)).toEqual([]);
+    expect(await alertsFor(t.reference)).toEqual([]);
+
+    await age(l.id, '25 hours');
+    await age(t.id, '8 days');
+    inbox.sent.length = 0;
+    expect(await raisePaymentAlertsOnce(pools.worker)).toBe(2);
+    expect(await raisePaymentAlertsOnce(pools.worker)).toBe(0);
+    for (const r of [l, t]) {
+      expect(await alertsFor(r.reference)).toMatchObject([
+        { kind: 'refund_unanswered', expectedAmountRupiah: 200_000, reportedAmountRupiah: null },
+      ]);
+    }
+    // One email for the pass, not one per refund.
+    await drain();
+    expect(mailsAbout('2 refunds')).toHaveLength(1);
+
+    await refundWebhook(t.reference, 'refund_succeeded');
+    expect(await alertsFor(t.reference)).toEqual([]);
+    // Dealt with by a person while still silent: the same silence is not raised again.
+    const [open] = await alertsFor(l.reference);
+    expect((await resolve(open!.id, 'Provider confirms it was never sent')).statusCode).toBe(200);
+    expect(await raisePaymentAlertsOnce(pools.worker)).toBe(0);
+  });
+
+  it('is marked as handled once, with a note, audited without it, and never emailed late', async () => {
+    const o = await newOrder();
+    await o.paid({ amount: 199_000 });
+    const [a] = await alertsFor(o.reference);
+    expect((await resolve(a!.id, '   ')).statusCode).toBe(400);
+    const key = idem();
+    const note = 'Returned Rp 199.000 at the provider';
+    expect((await resolve(a!.id, note, staff, key)).statusCode).toBe(200);
+    expect((await resolve(a!.id, note, staff, key)).statusCode).toBe(200);
+    const twice = await resolve(a!.id, 'Again');
+    expect(twice.statusCode).toBe(409);
+    expect(twice.json().error.details.reason).toBe('already_resolved');
+    expect((await resolve(randomUUID(), note)).statusCode).toBe(404);
+    expect(await alertsFor(o.reference)).toEqual([]);
+    expect(await alertsFor(o.reference, 'resolved')).toMatchObject([
+      { note, resolvedBy: staff.email },
+    ]);
+    const { rows } = await pools.migrator.query(
+      `SELECT organization_id, actor_id, metadata FROM eventhub.audit_event
+        WHERE action = 'platform.payment_alert_resolved' AND target_id = $1`,
+      [a!.id],
+    );
+    expect(rows).toEqual([
+      {
+        organization_id: null,
+        actor_id: staff.id,
+        metadata: { kind: 'amount_mismatch', provider: gateway.name, reference: o.reference },
+      },
+    ]);
+    // The order itself is untouched.
+    const order = await pools.migrator.query(
+      'SELECT status FROM eventhub.ticket_order WHERE id = $1',
+      [o.orderId],
+    );
+    expect(order.rows).toEqual([{ status: 'needs_review' }]);
+    await drain();
+    expect(mailsAbout(o.reference)).toEqual([]);
+  });
+
+  it('is closed to everyone but staff with two-step verification, in the API and the database', async () => {
+    const o = await newOrder();
+    await o.paid({ amount: 1_000 });
+    const [a] = await alertsFor(o.reference);
+    const noMfa = await staffMember(false);
+    for (const u of [o.e.owner, noMfa]) {
+      expect((await list(u)).statusCode).toBe(403);
+      expect((await resolve(a!.id, 'x', u)).statusCode).toBe(403);
+      await expect(
+        pools.app.query('SELECT * FROM eventhub.platform_payment_alerts($1, false)', [u.id]),
+      ).rejects.toThrow('not platform staff');
+      await expect(
+        pools.app.query(`SELECT eventhub.platform_resolve_payment_alert($1, $2, 'x', 'c')`, [
+          u.id,
+          a!.id,
+        ]),
+      ).rejects.toThrow('not platform staff');
+    }
+    for (const pool of [pools.app, pools.worker]) {
+      await expect(pool.query('SELECT * FROM eventhub.payment_alert')).rejects.toThrow(
+        /permission denied/,
+      );
+    }
+    await expect(pools.app.query('SELECT eventhub.payment_alert_pass(1)')).rejects.toThrow(
+      /permission denied/,
+    );
+    // A report that contradicts the order raises nothing.
+    const forged = await pools.app.query<{ id: string | null }>(
+      `SELECT eventhub.raise_payment_alert('payment_without_order', 'in_memory', $1, 5, 'c') AS id`,
+      [o.reference],
+    );
+    expect(forged.rows).toEqual([{ id: null }]);
+  });
+
+  it('forgets handled alerts after 10 years', async () => {
+    const o = await newOrder();
+    await o.paid({ amount: 1_000 });
+    const [a] = await alertsFor(o.reference);
+    await resolve(a!.id, 'Done');
+    const set = (interval: string) =>
+      pools.migrator.query(
+        'UPDATE eventhub.payment_alert SET resolved_at = now() - $2::interval WHERE id = $1',
+        [a!.id, interval],
+      );
+    const left = async () =>
+      (await pools.migrator.query('SELECT 1 FROM eventhub.payment_alert WHERE id = $1', [a!.id]))
+        .rowCount;
+    await set('9 years 11 months');
+    await raisePaymentAlertsOnce(pools.worker);
+    expect(await left()).toBe(1);
+    await set('10 years 1 day');
+    await raisePaymentAlertsOnce(pools.worker);
+    expect(await left()).toBe(0);
+  });
+});

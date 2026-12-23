@@ -37,7 +37,7 @@ export default async function OrganizationLayout({
       {support ? (
         <div className="support-banner">
           <Notice tone="warning">
-            {`You are viewing ${support.name} as EventHub support, read-only and without attendee details, until ${formatInZone(support.until, 'UTC')} UTC. Every page you open is recorded in their audit log.`}
+            {`You are viewing ${support.name} as EventHub support, read-only and without attendee details, until ${formatInZone(support.until, 'UTC')}. Every page you open is recorded in their audit log.`}
           </Notice>
         </div>
       ) : null}

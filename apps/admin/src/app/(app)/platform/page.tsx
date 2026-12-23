@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { LiftBounceForm } from '@/components/support-access';
+import { LiftBounceForm, ResolvePaymentAlertDialog } from '@/components/support-access';
 import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
 import { DataTable } from '@/components/ui/data-table';
@@ -9,7 +9,9 @@ import { Notice } from '@/components/ui/notice';
 import { PageHeader } from '@/components/ui/page-header';
 import { api, newIdempotencyKey, signInOn401, unwrap } from '@/lib/api';
 import { ApiError } from '@/lib/errors';
+import { alertNextStep, alertTitle } from '@/lib/payment-alerts';
 import { formatForgottenOn, suppressionForgottenAt } from '@/lib/suppression';
+import { rupiah } from '@/lib/tickets';
 import { formatInZone } from '@/lib/time';
 
 export const metadata: Metadata = { title: 'Platform' };
@@ -24,14 +26,22 @@ export default async function PlatformPage({
 }) {
   const sp = await searchParams;
   const address = typeof sp.address === 'string' ? sp.address.trim().slice(0, 320) : '';
-  let status, orgs, suppression;
+  const handled = sp.alerts === 'handled';
+  let status, orgs, alerts, suppression;
   let lookedUp = false;
   try {
     const client = await api();
     status = unwrap(await client.GET('/v1/platform/me'));
     if (!status.staff) notFound();
     if (status.mfaEnabled) {
-      orgs = unwrap(await client.GET('/v1/platform/organizations')).data;
+      const [orgList, alertList] = await Promise.all([
+        client.GET('/v1/platform/organizations'),
+        client.GET('/v1/platform/payment-alerts', {
+          params: { query: { status: handled ? 'resolved' : 'open' } },
+        }),
+      ]);
+      orgs = unwrap(orgList).data;
+      alerts = unwrap(alertList).data;
       if (address && EMAIL.test(address)) {
         lookedUp = true;
         const r = await client.GET('/v1/platform/email-suppressions', {
@@ -51,15 +61,112 @@ export default async function PlatformPage({
         breadcrumbs={[{ label: 'Organizations', href: '/' }, { label: 'Platform' }]}
         eyebrow="EventHub staff"
         title="Platform"
-        description="Organizations on EventHub OS, support access they have granted, and email delivery."
+        description="Organizations on EventHub OS, support access they have granted, payment alerts, and email delivery."
       />
-      {!status.mfaEnabled || !orgs ? (
+      {!status.mfaEnabled || !orgs || !alerts ? (
         <Notice tone="warning">
           Platform tools need two-step verification.{' '}
           <Link href="/account#two-step-heading">Turn it on in your account</Link>.
         </Notice>
       ) : (
         <>
+          <Card
+            flush
+            title="Payment alerts"
+            titleId="payment-alerts-heading"
+            description="Payments and refunds that need a person. Staff are emailed about each new one."
+          >
+            {alerts.length === 0 ? (
+              <p className="card__note">
+                {handled ? 'No alerts have been handled yet.' : 'Nothing needs you right now.'}
+              </p>
+            ) : (
+              <DataTable
+                caption={handled ? 'Handled payment alerts' : 'Open payment alerts'}
+                rows={alerts}
+                rowKey={(a) => a.id}
+                columns={[
+                  {
+                    key: 'kind',
+                    header: 'What happened',
+                    lead: true,
+                    cell: (a) => (
+                      <div className="stack-sm">
+                        <span className="table__primary">{alertTitle(a.kind)}</span>
+                        {handled ? null : (
+                          <span className="text-secondary">{alertNextStep(a.kind)}</span>
+                        )}
+                      </div>
+                    ),
+                  },
+                  {
+                    key: 'where',
+                    header: 'Organization',
+                    cell: (a) =>
+                      a.organizationName
+                        ? [a.organizationName, a.eventName].filter(Boolean).join(', ')
+                        : 'Unknown',
+                  },
+                  {
+                    key: 'reference',
+                    header: 'Reference',
+                    cell: (a) => (
+                      <>
+                        <code>{a.reference}</code> ({a.provider})
+                      </>
+                    ),
+                  },
+                  {
+                    key: 'expected',
+                    header: 'Expected',
+                    align: 'num',
+                    cell: (a) =>
+                      a.expectedAmountRupiah === null ? '–' : rupiah(a.expectedAmountRupiah),
+                  },
+                  {
+                    key: 'reported',
+                    header: 'Reported',
+                    align: 'num',
+                    cell: (a) =>
+                      a.reportedAmountRupiah === null ? '–' : rupiah(a.reportedAmountRupiah),
+                  },
+                  {
+                    key: 'raised',
+                    header: 'Since',
+                    cell: (a) => formatInZone(a.raisedAt, 'UTC'),
+                  },
+                  handled
+                    ? {
+                        key: 'handled',
+                        header: 'Handled',
+                        cell: (a) =>
+                          a.resolvedBy ? `${a.note} (${a.resolvedBy})` : 'Settled by itself',
+                      }
+                    : {
+                        key: 'handled',
+                        header: 'Action',
+                        cell: (a) => (
+                          <ResolvePaymentAlertDialog
+                            alertId={a.id}
+                            reference={a.reference}
+                            idempotencyKey={newIdempotencyKey()}
+                          />
+                        ),
+                      },
+                ]}
+              />
+            )}
+            <p className="card__note">
+              {handled ? (
+                <Link href="/platform#payment-alerts-heading">Show open alerts</Link>
+              ) : (
+                <Link href="/platform?alerts=handled#payment-alerts-heading">
+                  Show handled alerts
+                </Link>
+              )}
+            </p>
+          </Card>
+
           <Card flush title="Organizations" titleId="platform-orgs-heading">
             <DataTable
               caption="Organizations"
@@ -89,7 +196,7 @@ export default async function PlatformPage({
                   cell: (o) =>
                     o.supportAccessUntil ? (
                       <Badge tone="success" dot>
-                        {`Until ${formatInZone(o.supportAccessUntil, 'UTC')} UTC`}
+                        {`Until ${formatInZone(o.supportAccessUntil, 'UTC')}`}
                       </Badge>
                     ) : (
                       <span className="text-secondary">Not granted</span>
@@ -136,8 +243,8 @@ export default async function PlatformPage({
                   {suppression.reason === 'complaint'
                     ? 'This person marked an EventHub email as spam. Only emails they ask for themselves (password reset, sign-up confirmations) are sent. Complaints are not lifted by staff.'
                     : suppression.liftedAt
-                      ? `This address bounced, but the bounce was lifted on ${formatInZone(suppression.liftedAt, 'UTC')} UTC.`
-                      : `Email to this address bounced (last ${formatInZone(suppression.lastEventAt, 'UTC')} UTC). Lift it once the person has fixed their mailbox.`}
+                      ? `This address bounced, but the bounce was lifted on ${formatInZone(suppression.liftedAt, 'UTC')}.`
+                      : `Email to this address bounced (last ${formatInZone(suppression.lastEventAt, 'UTC')}). Lift it once the person has fixed their mailbox.`}
                 </p>
                 <p className="text-secondary">
                   EventHub forgets this address on{' '}

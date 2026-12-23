@@ -58,7 +58,7 @@ them: the buyer's registration, and guests, still follow that setting.
 ## Still open
 
 - A lawyer confirms the periods, and whether a named buyer is part of the 10-year record.
-- Nothing alerts an operator to `payment_without_order` entries yet.
+- `payment_without_order` entries also raise an alert for EventHub staff (ADR-0089).
 - `payment_event` rows (provider event IDs, no personal data) are kept.
 - Backups keep erased data for up to 7 days (ADR-0073).
 

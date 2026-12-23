@@ -28,6 +28,7 @@ import { sendDataDownloadEmailConsumer } from './consumers/send-data-download-em
 import { sendAnnouncementConsumer } from './consumers/send-announcement.ts';
 import { closeWaitlistsOnce } from './waitlist-closer.ts';
 import { sendEventRemindersOnce } from './event-reminders.ts';
+import { raisePaymentAlertsOnce } from './payment-alerts.ts';
 import { runRetentionOnce } from './retention.ts';
 import { sendFeedbackRequestsOnce } from './event-feedback.ts';
 import {
@@ -39,6 +40,7 @@ import {
   sendGuestTicketConsumer,
   sendGuestWithdrawnConsumer,
 } from './consumers/send-guest-ticket-email.ts';
+import { sendPaymentAlertConsumer } from './consumers/send-payment-alert-email.ts';
 import { sendOrderRefundedConsumer } from './consumers/send-refund-email.ts';
 import { sendTicketsIssuedConsumer } from './consumers/send-ticket-email.ts';
 import {
@@ -130,6 +132,7 @@ const consumers = [
   sendRegistrationDeclinedConsumer(emailSender),
   sendTicketsIssuedConsumer(emailSender, { publicSiteUrl: config.publicSiteUrl }),
   sendOrderRefundedConsumer(emailSender),
+  sendPaymentAlertConsumer(emailSender, { appBaseUrl: config.appBaseUrl }),
   sendGuestTicketConsumer(emailSender, { publicSiteUrl: config.publicSiteUrl }),
   sendGuestWithdrawnConsumer(emailSender),
   ...(objectStore ? [deleteAssetObjectsConsumer(objectStore)] : []),
@@ -226,6 +229,20 @@ async function applyRetention(): Promise<void> {
   }
 }
 
+/** Refunds the payment provider is silent about (ADR-0089), checked every sweep interval. */
+const PAYMENT_ALERT_INTERVAL_MS = config.sweepIntervalMs;
+let lastPaymentAlertAt = 0;
+async function raisePaymentAlerts(): Promise<void> {
+  if (Date.now() - lastPaymentAlertAt < PAYMENT_ALERT_INTERVAL_MS) return;
+  lastPaymentAlertAt = Date.now();
+  try {
+    const raised = await raisePaymentAlertsOnce(pool);
+    if (raised > 0) logger.warn({ raised }, 'refunds without an answer: staff alerted');
+  } catch (error) {
+    logger.error({ err: error }, 'raising payment alerts failed');
+  }
+}
+
 logger.info(
   {
     adapter: publisher.name,
@@ -247,6 +264,7 @@ while (!controller.signal.aborted) {
   await sendReminders();
   await sendFeedbackRequests();
   await applyRetention();
+  await raisePaymentAlerts();
   await sleep(config.outbox.pollIntervalMs, undefined, { signal: controller.signal }).catch(
     () => undefined,
   );
