@@ -181,6 +181,12 @@ export default async function OrganizationSettingsPage({
                 <p className="field__hint">Owners and Admins can change how long it is kept.</p>
               </div>
             )}
+            {/* ADR-0086: orders have their own, fixed periods. */}
+            <p className="field__hint">
+              Ticket orders are separate, because sales records are kept longer: the buyer’s name
+              and email for 5 years after payment, and the rest of a paid order for 10 years. Orders
+              that were never paid are deleted after 30 days.
+            </p>
           </Card>
 
           {abilities.canEditProfile ? (

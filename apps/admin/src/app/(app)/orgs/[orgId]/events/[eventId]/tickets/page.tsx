@@ -277,8 +277,10 @@ export default async function TicketsPage({
                   lead: true,
                   cell: (o) => (
                     <span className="stack-sm">
-                      <span className="wrap-anywhere">{o.buyerName}</span>
-                      <span className="text-secondary text-sm wrap-anywhere">{o.buyerEmail}</span>
+                      <span className="wrap-anywhere">{o.buyerName ?? 'Buyer removed'}</span>
+                      <span className="text-secondary text-sm wrap-anywhere">
+                        {o.buyerEmail ?? 'Details are deleted 5 years after payment.'}
+                      </span>
                     </span>
                   ),
                 },
@@ -350,7 +352,7 @@ export default async function TicketsPage({
                               {...at}
                               idempotencyKey={newIdempotencyKey()}
                               orderId={o.id}
-                              buyerName={o.buyerName}
+                              buyerName={o.buyerName ?? 'this buyer'}
                               amount={rupiah(o.paidAmountRupiah ?? o.amountRupiah)}
                               tickets={o.lines.reduce((n, l) => n + l.quantity, 0)}
                               resume={resume}

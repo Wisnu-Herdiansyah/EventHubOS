@@ -465,6 +465,30 @@ export async function eraseAfterRetention(
   }
 }
 
+/** Moves a paid order and its event `years` back, then runs order retention (ADR-0086). */
+export async function ageOrder(eventId: string, reference: string, years: number): Promise<void> {
+  const { default: pg } = await import('pg');
+  const client = new pg.Client({ connectionString: process.env.E2E_FIXTURE_DATABASE_URL });
+  await client.connect();
+  try {
+    await client.query(
+      `UPDATE eventhub.event
+          SET starts_at = now() - make_interval(years => $2) - interval '2 hours',
+              ends_at = now() - make_interval(years => $2)
+        WHERE id = $1`,
+      [eventId, years],
+    );
+    await client.query(
+      `UPDATE eventhub.ticket_order SET paid_at = now() - make_interval(years => $2, days => 1)
+        WHERE reference = $1`,
+      [reference, years],
+    );
+    await client.query('SELECT * FROM eventhub.retention_ticket_orders(1000)');
+  } finally {
+    await client.end();
+  }
+}
+
 const TEMPLATE = process.env.E2E_SITE_URL_TEMPLATE ?? '';
 
 /** A published event with a public page and a registration section, set up through the API. */

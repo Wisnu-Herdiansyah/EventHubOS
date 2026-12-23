@@ -1,6 +1,7 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { expect } from '@playwright/test';
 import {
+  ageOrder,
   API_URL,
   apiCall,
   axeScan,
@@ -329,4 +330,46 @@ test('a buyer names a guest, who gets their own ticket and is on the door list (
   await page.getByRole('button', { name: 'Find' }).click();
   await expect(page.getByText('Budi Santoso: ticket 2 of 2 checked in.')).toBeVisible();
   await expect(page.getByText('1 of 2', { exact: true })).toBeVisible();
+});
+
+test('a buyer’s details leave an order after five years, the amount stays (ADR-0086)', async ({
+  page,
+}) => {
+  const t = await publishedEvent('order-retention');
+  const org = `/v1/organizations/${t.orgId}`;
+  await apiCall('POST', `${org}/payments/seller-account`, {}, t.owner.token);
+  const type = await apiCall<{ id: string }>(
+    'POST',
+    `${org}/events/${t.eventId}/ticket-types`,
+    { name: 'Regular', priceRupiah: 150_000, quantity: 5 },
+    t.owner.token,
+  );
+  const o = await apiCall<{ reference: string; paymentUrl: string }>(
+    'POST',
+    `/v1/public/sites/${t.handle}/events/${t.slug}/orders`,
+    {
+      checkoutKey: randomUUID(),
+      name: 'Ayu Lestari',
+      email: uniqueEmail('old-buyer'),
+      privacyConsent: true,
+      lines: [{ ticketTypeId: type.id, quantity: 1 }],
+    },
+    t.owner.token,
+  );
+  await providerReports('paid', o.reference, o.paymentUrl.split('/').pop() ?? '', 150_000);
+
+  await signIn(page, t.owner.email);
+  await page.goto(`/orgs/${t.orgId}/events/${t.eventId}/tickets`);
+  const orders = page.getByRole('table', { name: 'Orders' });
+  await expect(orders).toContainText('Ayu Lestari');
+  await ageOrder(t.eventId, o.reference, 5);
+  await page.reload();
+  await expect(orders).toContainText('Buyer removed');
+  await expect(orders).toContainText('Details are deleted 5 years after payment.');
+  await expect(orders).toContainText('Rp 150.000');
+  await expect(orders).not.toContainText('Ayu Lestari');
+  await expectAccessible(page);
+
+  await page.goto(`/orgs/${t.orgId}/settings`);
+  await expect(page.getByText('Ticket orders are separate', { exact: false })).toBeVisible();
 });

@@ -175,8 +175,9 @@ const orderSchema = z
   .object({
     id: z.string(),
     reference: z.string(),
-    buyerName: z.string(),
-    buyerEmail: z.string(),
+    /** Both null once removed, five years after the payment (ADR-0086). */
+    buyerName: z.string().nullable(),
+    buyerEmail: z.string().nullable(),
     /**
      * awaiting_payment past its checkout's expiry reads as expired. refund_pending: a refund is
      * under way and its tickets admit nobody (ADR-0083).
@@ -1189,8 +1190,8 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
             const { rows: found } = await client.query<{
               id: string;
               reference: string;
-              buyer_name: string;
-              buyer_email: string;
+              buyer_name: string | null;
+              buyer_email: string | null;
               status: (typeof ORDER_STATUSES)[number];
               amount_rupiah: string;
               platform_fee_rupiah: string;
@@ -1851,6 +1852,17 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
             e.occurredAt,
           ]);
           const r = rows[0]!;
+          if (r.out_result === 'unknown_order' && e.outcome === 'paid') {
+            // Money for an order that is not here, such as one deleted unpaid (ADR-0086): a
+            // person must look, so leave a trace.
+            await client.query('SELECT eventhub.record_payment_without_order($1, $2, $3, $4)', [
+              gateway.name,
+              e.reference,
+              e.amount,
+              correlationId,
+            ]);
+            return;
+          }
           if (!r.out_order_id || !r.out_organization_id || r.out_result === 'ignored') return;
           await setTenantContext(client, r.out_organization_id);
           // Amounts and states only; never the buyer.
