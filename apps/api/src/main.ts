@@ -19,6 +19,7 @@ import { Argon2idPasswordHasher } from './adapters/argon2id-password-hasher.ts';
 import { ResendEmailFeedbackReceiver } from './adapters/resend-email-feedback.ts';
 import { PwnedPasswordsChecker } from './adapters/pwned-passwords-checker.ts';
 import { FallbackRateLimitStore } from './adapters/fallback-rate-limit-store.ts';
+import { XenditPaymentGateway } from './adapters/xendit-payment-gateway.ts';
 import { ValkeyRateLimitStore } from './adapters/valkey-rate-limit-store.ts';
 import { DatabaseSessionAuthenticator } from './modules/identity/authenticator.ts';
 
@@ -61,6 +62,14 @@ const rateLimitStore = valkey
   ? new FallbackRateLimitStore(valkey, (state, reason) => logRateLimitStore(state, reason))
   : undefined;
 
+function selectPaymentGateway() {
+  const gateway = config.payments.gateway;
+  if (!gateway) return null;
+  return gateway.kind === 'xendit'
+    ? new XenditPaymentGateway(gateway)
+    : new InMemoryPaymentGateway(gateway.signingKey);
+}
+
 const app = await buildApp({
   objectStore: selectObjectStore(),
   emailFeedback: config.emailWebhookSecret
@@ -86,11 +95,8 @@ const app = await buildApp({
   validateResponses: config.environment !== 'production',
   requireLegalDocuments: config.environment === 'staging' || config.environment === 'production',
   ticketing: {
-    // ADR-0081: only the local fake exists; configuration refuses it in staging and production.
-    gateway:
-      config.payments.gateway?.kind === 'in_memory'
-        ? new InMemoryPaymentGateway(config.payments.gateway.signingKey)
-        : null,
+    // ADR-0081, ADR-0090: configuration refuses both gateways in staging and production.
+    gateway: selectPaymentGateway(),
     platformFee: config.payments.platformFee,
     refundPlatformFee: config.payments.refundPlatformFee,
     publicSiteUrl: config.payments.publicSiteUrl,

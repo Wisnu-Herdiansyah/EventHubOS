@@ -67,7 +67,8 @@ Options set aside:
 `InMemoryPaymentGateway` is the local and test fake: it signs its own webhooks with a test key.
 The shared contract `testing/payment-gateway.contract.ts` runs against it now.
 
-**The Xendit adapter is not written.** Per the project rules it stops at the provider boundary:
+**Update (ADR-0090):** the adapter is now written from Xendit's documentation, and refused in
+staging and production until it passes this contract in Xendit's test mode. As first decided: per the project rules it stops at the provider boundary:
 it is built against Xendit's test mode, with real credentials and documentation, and must pass
 the same contract before any route uses it. No credential, endpoint or payment behaviour is
 assumed in this repository.

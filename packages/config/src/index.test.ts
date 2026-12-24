@@ -740,10 +740,9 @@ describe('loadApiConfig: paid checkout (ADR-0081)', () => {
         }),
       ).keys,
     ).toEqual(['PAYMENT_TEST_SIGNING_KEY']);
-    // No provider name is accepted before its adapter exists.
-    expect(captureError(() => loadApiConfig({ ...local, PAYMENT_GATEWAY: 'xendit' })).keys).toEqual(
-      ['PAYMENT_GATEWAY'],
-    );
+    expect(captureError(() => loadApiConfig({ ...local, PAYMENT_GATEWAY: 'other' })).keys).toEqual([
+      'PAYMENT_GATEWAY',
+    ]);
     for (const env of ['staging', 'production']) {
       const e = captureError(() =>
         loadApiConfig({
@@ -755,6 +754,43 @@ describe('loadApiConfig: paid checkout (ADR-0081)', () => {
       );
       expect(e.keys, env).toEqual(['PAYMENT_GATEWAY']);
       expect(e.message).not.toContain(testKey);
+    }
+  });
+
+  it('allows xendit locally only, in test mode, with all its settings (ADR-0090)', () => {
+    const xendit = {
+      PAYMENT_GATEWAY: 'xendit',
+      XENDIT_SECRET_KEY: `xnd_development_${'placeholder'}`,
+      XENDIT_WEBHOOK_TOKEN: 'placeholder-webhook-token',
+      XENDIT_PLATFORM_ACCOUNT_ID: '0'.repeat(24),
+    };
+    expect(loadApiConfig({ ...local, ...xendit }).payments.gateway).toEqual({
+      kind: 'xendit',
+      secretKey: xendit.XENDIT_SECRET_KEY,
+      webhookToken: xendit.XENDIT_WEBHOOK_TOKEN,
+      platformAccountId: xendit.XENDIT_PLATFORM_ACCOUNT_ID,
+    });
+    expect(captureError(() => loadApiConfig({ ...local, PAYMENT_GATEWAY: 'xendit' })).keys).toEqual(
+      ['XENDIT_SECRET_KEY', 'XENDIT_WEBHOOK_TOKEN', 'XENDIT_PLATFORM_ACCOUNT_ID'],
+    );
+    for (const key of ['xnd_production_placeholder', 'xnd_public_development_placeholder']) {
+      const e = captureError(() => loadApiConfig({ ...local, ...xendit, XENDIT_SECRET_KEY: key }));
+      expect(e.keys, key).toEqual(['XENDIT_SECRET_KEY']);
+      expect(e.message).not.toContain(key);
+    }
+    expect(
+      loadApiConfig({ ...local, ...xendit, REFUND_PLATFORM_FEE: 'keep' }).payments
+        .refundPlatformFee,
+    ).toBe('keep');
+    expect(
+      captureError(() => loadApiConfig({ ...local, ...xendit, REFUND_PLATFORM_FEE: 'return' }))
+        .keys,
+    ).toEqual(['REFUND_PLATFORM_FEE']);
+    for (const env of ['staging', 'production']) {
+      expect(
+        captureError(() => loadApiConfig({ ...remote, ...xendit, EVENTHUB_ENV: env })).keys,
+        env,
+      ).toEqual(['PAYMENT_GATEWAY']);
     }
   });
 

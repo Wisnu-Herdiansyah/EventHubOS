@@ -48,7 +48,7 @@ export interface SellerAccount {
 }
 
 export interface CheckoutRequest {
-  /** One per order. Creating a checkout twice with the same reference returns the first one. */
+  /** One per order. */
   reference: string;
   /** The seller: the organizer's provider account. */
   sellerAccountId: string;
@@ -134,8 +134,12 @@ export interface RefundEvent {
 
 export interface PaymentGateway {
   readonly name: string;
+  /** Call only when no account is recorded: a provider may open a second one (ADR-0090). */
   createSellerAccount(request: SellerAccountRequest): Promise<SellerAccount>;
-  /** Idempotent per `reference`; a different request under a used reference is refused. */
+  /**
+   * A provider may open a second checkout for a used `reference` (ADR-0090). Callers store the
+   * first, reuse it, and never show a buyer one they did not store.
+   */
   createCheckout(request: CheckoutRequest): Promise<Checkout>;
   /**
    * Idempotent per `reference`; a different request under a used reference is refused. Throws
