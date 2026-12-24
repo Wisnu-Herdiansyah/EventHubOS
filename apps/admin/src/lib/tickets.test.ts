@@ -50,7 +50,7 @@ describe('refundFailureText', () => {
     expect(refundFailureText('provider_failed')).toMatch(/could not send the money/);
     // Trying again is no use, so it says what to do instead (ADR-0091).
     expect(refundFailureText('not_refundable')).toMatch(
-      /cannot be refunded through.*Repay the buyer directly.*tickets still work/,
+      /cannot be refunded through.*Repay the buyer directly.*marks the order as repaid.*tickets still work/,
     );
   });
 });

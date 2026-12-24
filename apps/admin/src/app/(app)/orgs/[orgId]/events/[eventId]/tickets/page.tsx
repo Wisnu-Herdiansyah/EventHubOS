@@ -5,6 +5,7 @@ import {
   AddTicketTypeForm,
   ArchiveTicketTypeForm,
   EditTicketTypeForm,
+  MarkRepaidDialog,
   RefundOrderDialog,
   TurnOnSellingForm,
 } from '@/components/ticket-forms';
@@ -43,6 +44,8 @@ const NOTICES: Record<string, string> = {
   archived: 'That ticket type is no longer sold. Orders already made are kept.',
   refund:
     'Refund sent to the payment provider. The tickets no longer work; the buyer gets an email when the provider confirms.',
+  repaid:
+    'Marked as repaid. The tickets no longer work, the seats are back on sale, and the buyer gets an email.',
 };
 
 /** Paid tickets for one event (ADR-0081): turning sales on, ticket types, and orders. */
@@ -111,7 +114,8 @@ export default async function TicketsPage({
   const at = { organizationId: orgId, eventId };
   const canEdit = can(org.role, 'event.update') && evt.lifecycle !== 'archived';
   // ADR-0083: money going back out is for Owners and billing admins.
-  const canRefund = can(org.role, 'billing.manage') && seller.refundsAvailable;
+  const canBill = can(org.role, 'billing.manage');
+  const canRefund = canBill && seller.refundsAvailable;
   const onSale = types.filter((t) => !t.archived);
   const base = `/orgs/${orgId}/events/${eventId}/tickets`;
 
@@ -132,7 +136,7 @@ export default async function TicketsPage({
       {sp.notice === 'repay' ? (
         <Notice tone="warning">
           The payment provider cannot refund that order, so no money was sent back. Repay the buyer
-          directly. The order is marked “Repay directly” below.
+          directly, then mark the order as repaid below.
         </Notice>
       ) : null}
 
@@ -328,6 +332,12 @@ export default async function TicketsPage({
                           Paid {rupiah(o.paidAmountRupiah)}
                         </span>
                       ) : null}
+                      {o.refund?.direct ? (
+                        <span className="text-secondary text-sm wrap-anywhere">
+                          Repaid directly, marked {formatInZone(o.refund.requestedAt, evt.timezone)}
+                          {o.refund.note ? `: ${o.refund.note}` : ''}
+                        </span>
+                      ) : null}
                       {o.refund?.failureReason === 'not_refundable' ? (
                         <Badge tone="warning">Repay directly</Badge>
                       ) : null}
@@ -361,7 +371,7 @@ export default async function TicketsPage({
                   header: 'Ordered',
                   cell: (o) => formatInZone(o.createdAt, evt.timezone),
                 },
-                ...(canRefund
+                ...(canBill
                   ? [
                       {
                         key: 'actions',
@@ -370,8 +380,21 @@ export default async function TicketsPage({
                         cell: (o: Order) => {
                           const resume =
                             o.status === 'refund_pending' && o.refund !== null && !o.refund.sent;
-                          // Nothing to try again: the organizer repays the buyer (ADR-0091).
-                          if (o.refund?.failureReason === 'not_refundable') return null;
+                          // Nothing to try again: the organizer repays the buyer (ADR-0091) and
+                          // says so (ADR-0092).
+                          if (o.refund?.failureReason === 'not_refundable') {
+                            return (
+                              <MarkRepaidDialog
+                                {...at}
+                                idempotencyKey={newIdempotencyKey()}
+                                orderId={o.id}
+                                buyerName={o.buyerName ?? 'this buyer'}
+                                amount={rupiah(o.paidAmountRupiah ?? o.amountRupiah)}
+                                tickets={o.lines.reduce((n, l) => n + l.quantity, 0)}
+                              />
+                            );
+                          }
+                          if (!canRefund) return null;
                           return resume || o.status === 'paid' || o.status === 'needs_review' ? (
                             <RefundOrderDialog
                               {...at}

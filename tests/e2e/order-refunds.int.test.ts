@@ -60,6 +60,8 @@ interface RefundState {
   platformFeeReturnedRupiah: number;
   sent: boolean;
   failureReason: string | null;
+  direct: boolean;
+  note: string | null;
 }
 interface Order {
   id: string;
@@ -479,6 +481,179 @@ describe('order refunds', () => {
       'ticket_order.refund_requested',
       'ticket_order.refund_failed',
     ]);
+  });
+
+  describe('repaid directly (ADR-0092)', () => {
+    const NOTE = 'Bank transfer, 24 December';
+    const mark = (
+      e: E,
+      orderId: string,
+      { as = e.owner, key = idem(), note = NOTE, on = app } = {},
+    ) =>
+      call(
+        {
+          method: 'POST',
+          url: `${e.base}/orders/${orderId}/repaid`,
+          headers: { ...auth(as), ...key },
+          payload: { note },
+        },
+        on,
+      );
+    /** A paid order whose refund the provider said it can never make. */
+    async function stuckOrder(quantity = 1, opts: { roles?: string[]; paid?: number } = {}) {
+      const o = await paidOrder(quantity, opts);
+      gateway.failNext = new RefundRefused('not_refundable');
+      expect((await refund(o.e, o.orderId)).json()).toMatchObject({
+        failureReason: 'not_refundable',
+      });
+      return { ...o, attempt: lastReference() };
+    }
+    const reason = (r: { json: () => { error: { details: { reason: string } } } }) =>
+      r.json().error.details.reason;
+
+    it('stops the tickets, frees the seats and tells the buyer, once', async () => {
+      const { e, reference, email, orderId } = await stuckOrder(2);
+      const [t1] = await ticketsOf(reference);
+      expect((await mark(e, orderId, { note: '   ' })).statusCode).toBe(400);
+      expect(await taken(e)).toBe(2);
+      const calls = gateway.refunds.length;
+      const key = idem();
+      // Works where refunds are switched off: no provider is asked.
+      const done = await mark(e, orderId, { key, on: noRule });
+      expect(done.statusCode, done.body).toBe(200);
+      expect(done.json()).toMatchObject({
+        status: 'succeeded',
+        direct: true,
+        note: NOTE,
+        amountRupiah: 200_000,
+        platformFeeReturnedRupiah: 0,
+      });
+      expect((await mark(e, orderId, { key })).json()).toEqual(done.json());
+      expect(reason(await mark(e, orderId))).toBe('already_refunded');
+      expect((await refund(e, orderId)).json()).toMatchObject({
+        status: 'succeeded',
+        direct: true,
+      });
+      expect(gateway.refunds.length).toBe(calls);
+
+      expect(await orderOf(e, reference)).toMatchObject({
+        status: 'refunded',
+        refund: { direct: true, note: NOTE },
+      });
+      expect(await taken(e)).toBe(0);
+      expect((await registrations(e))[0]).toMatchObject({ status: 'cancelled' });
+      expect(reason(await ticketAction(e, t1!.id, 'check-in'))).toBe('ticket_refunded');
+
+      await drain(() => mails(email, 'order_refunded').length > 0);
+      await drain(() => false);
+      const sent = mails(email, 'order_refunded');
+      expect(sent).toHaveLength(1);
+      expect(sent[0]!.text).toContain('says they repaid you directly');
+      expect(sent[0]!.text).toContain('Rp 200.000');
+      expect(sent[0]!.text).toContain('If you have not received it, contact the organizer');
+      expect(sent[0]!.text).not.toContain('goes back the way you paid');
+      expect(sent[0]!.text).not.toContain(NOTE);
+
+      const { rows } = await pools.migrator.query<{ actor_id: string; metadata: unknown }>(
+        `SELECT actor_id, metadata FROM eventhub.audit_event
+          WHERE organization_id = $1 AND action = 'ticket_order.repaid_directly'`,
+        [e.orgId],
+      );
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        actor_id: e.owner.id,
+        metadata: { amountRupiah: 200_000 },
+      });
+      expect(JSON.stringify(rows)).not.toContain(NOTE);
+    });
+
+    it('is refused for every order the provider could still refund', async () => {
+      const paid = await paidOrder(1);
+      expect(reason(await mark(paid.e, paid.orderId))).toBe('not_repayable');
+      gateway.failNext = new RefundRefused('insufficient_balance');
+      await refund(paid.e, paid.orderId);
+      expect(reason(await mark(paid.e, paid.orderId))).toBe('not_repayable');
+      await refund(paid.e, paid.orderId);
+      expect(reason(await mark(paid.e, paid.orderId))).toBe('already_refunded');
+      expect((await orderOf(paid.e, paid.reference)).status).toBe('refund_pending');
+    });
+
+    it('is for Owners and billing admins of that organization', async () => {
+      const others = ['admin', 'event_manager', 'registration_manager', 'viewer'];
+      const { e, reference, orderId } = await stuckOrder(1, {
+        roles: [...others, 'billing_admin'],
+      });
+      for (const role of others) {
+        expect((await mark(e, orderId, { as: e.members[role]! })).statusCode, role).toBe(403);
+      }
+      const b = await event();
+      expect((await mark(e, orderId, { as: b.owner })).statusCode).toBe(404);
+      const crossed = { ...e, base: `/v1/organizations/${b.orgId}/events/${e.eventId}` };
+      expect((await mark(crossed, orderId, { as: b.owner })).statusCode).toBe(404);
+      const wrongEvent = { ...e, base: `/v1/organizations/${e.orgId}/events/${b.eventId}` };
+      expect((await mark(wrongEvent, orderId)).statusCode).toBe(404);
+      expect((await orderOf(e, reference)).status).toBe('paid');
+      const done = await mark(e, orderId, { as: e.members.billing_admin! });
+      expect(done.statusCode, done.body).toBe(200);
+    });
+
+    it('lets two people click at once and records one repayment', async () => {
+      const { e, orderId } = await stuckOrder();
+      const both = await Promise.all([mark(e, orderId), mark(e, orderId)]);
+      expect(both.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+    });
+
+    it('gives back what was really paid, and alerts staff if the provider refunded it too', async () => {
+      const { e, reference, orderId, attempt } = await stuckOrder(1, { paid: 90_000 });
+      expect((await mark(e, orderId)).json()).toMatchObject({ amountRupiah: 90_000 });
+      const alerts = async () => {
+        const { rows } = await pools.migrator.query<{ kind: string; open: boolean }>(
+          `SELECT kind, resolved_at IS NULL AS open FROM eventhub.payment_alert
+            WHERE order_id = $1 ORDER BY kind`,
+          [orderId],
+        );
+        return rows;
+      };
+      expect(await alerts()).toEqual([{ kind: 'amount_mismatch', open: false }]);
+      const body = JSON.stringify({
+        id: `evt_${randomUUID()}`,
+        type: 'refund_succeeded',
+        reference: attempt,
+        refund_id: 'rfd_late',
+        amount: 90_000,
+        occurred_at: new Date().toISOString(),
+      });
+      const ts = String(Math.floor(Date.now() / 1000));
+      const late = await call({
+        method: 'POST',
+        url: '/v1/webhooks/payments',
+        headers: {
+          'content-type': 'application/json',
+          'x-in-memory-signature': createHmac('sha256', SIGNING_KEY)
+            .update(`${ts}.${body}`)
+            .digest('hex'),
+          'x-in-memory-timestamp': ts,
+        },
+        payload: body,
+      });
+      expect(late.statusCode).toBe(204);
+      expect(await alerts()).toContainEqual({ kind: 'refund_conflict', open: true });
+      expect(await orderOf(e, reference)).toMatchObject({
+        status: 'refunded',
+        refund: { direct: true },
+      });
+    });
+
+    it('removes the note with the buyer’s name and email', async () => {
+      const { e, reference, orderId } = await stuckOrder();
+      await mark(e, orderId);
+      await pools.migrator.query(
+        `UPDATE eventhub.ticket_order SET buyer_email = NULL, buyer_name = NULL,
+                personal_data_erased_at = now() WHERE id = $1`,
+        [orderId],
+      );
+      expect((await orderOf(e, reference)).refund).toMatchObject({ direct: true, note: null });
+    });
   });
 
   it('keeps someone who has another order, or who registered before buying', async () => {

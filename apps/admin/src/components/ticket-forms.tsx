@@ -4,12 +4,13 @@ import { useActionState } from 'react';
 import {
   archiveTicketTypeAction,
   createTicketTypeAction,
+  markRepaidAction,
   refundOrderAction,
   turnOnSellingAction,
   updateTicketTypeAction,
 } from '@/app/actions/tickets';
 import { initialFormState } from '@/lib/errors';
-import { Field, FormMessage, SubmitButton } from './form';
+import { Field, FormMessage, SubmitButton, TextArea } from './form';
 import { Dialog, DialogCancel } from './ui/dialog';
 
 interface At {
@@ -203,6 +204,55 @@ export function RefundOrderDialog(
             Refund {props.amount}
           </SubmitButton>
           <DialogCancel>Keep order</DialogCancel>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+/**
+ * Records a repayment the organizer made themselves (ADR-0092). Confirmed in a dialog because the
+ * tickets stop working and the seats may be sold again, so it cannot be undone.
+ */
+export function MarkRepaidDialog(
+  props: At & { orderId: string; buyerName: string; amount: string; tickets: number },
+) {
+  const [state, action] = useActionState(markRepaidAction, initialFormState);
+  return (
+    <Dialog
+      trigger={{
+        label: (
+          <>
+            Mark as repaid<span className="visually-hidden"> for {props.buyerName}’s order</span>
+          </>
+        ),
+        variant: 'secondary',
+        size: 'sm',
+      }}
+      title={`Did you repay ${props.buyerName}?`}
+      description={`Do this only after you sent ${props.amount} back to the buyer. EventHub sends no money. ${
+        props.tickets === 1 ? 'The ticket stops' : `All ${props.tickets} tickets stop`
+      } working, the seats go back on sale, and the buyer gets an email that you repaid them. You cannot undo this.`}
+    >
+      <form action={action} className="form" noValidate>
+        <FormMessage state={state} />
+        <Hidden {...props} />
+        <input type="hidden" name="orderId" value={props.orderId} />
+        <TextArea
+          name="note"
+          id={`repaid-${props.orderId}`}
+          label="How you repaid them"
+          hint="For your team, for example “Bank transfer, 24 December”. Leave out account numbers."
+          state={state}
+          required
+          maxLength={500}
+          rows={3}
+        />
+        <div className="cluster">
+          <SubmitButton variant="danger" pendingLabel="Saving…">
+            Mark {props.amount} as repaid
+          </SubmitButton>
+          <DialogCancel>Not yet</DialogCancel>
         </div>
       </form>
     </Dialog>

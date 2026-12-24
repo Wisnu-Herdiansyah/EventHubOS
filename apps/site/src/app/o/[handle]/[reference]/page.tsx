@@ -43,8 +43,8 @@ export default async function OrderStatusPage({ params }: { params: Params }) {
         </p>
       ) : order.status === 'refunded' ? (
         <p className="site-notice" role="status">
-          The organizer sent back everything you paid, the way you paid it. The tickets from this
-          order no longer work.
+          The organizer gave back everything you paid. The tickets from this order no longer work.
+          If the money has not reached you, the email about your refund says what to expect.
         </p>
       ) : order.status === 'awaiting_payment' && order.paymentUrl ? (
         <p className="site-order-actions">

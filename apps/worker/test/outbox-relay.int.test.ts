@@ -49,10 +49,16 @@ describe('outbox relay', () => {
 
   it('schedules a retry when the broker fails, without losing the event', async () => {
     const id = await enqueue();
+    // First in line, and a pass of one: the retry delay is random from 0, so a longer pass could
+    // pick the same event up again and count a second attempt.
+    await pools.migrator.query(
+      `UPDATE eventhub.outbox_event SET available_at = now() - interval '1 day' WHERE id = $1`,
+      [id],
+    );
     const publisher = new InMemoryEventPublisher();
-    publisher.failNext(1_000);
-    const stats = await relayOnce(pools.worker, publisher, { batchSize: 500, maxAttempts: 5 });
-    expect(stats.retried).toBeGreaterThanOrEqual(1);
+    publisher.failNext(1);
+    const stats = await relayOnce(pools.worker, publisher, { batchSize: 1, maxAttempts: 5 });
+    expect(stats).toEqual({ published: 0, retried: 1, deadLettered: 0 });
     const { rows } = await pools.migrator.query(
       'SELECT status, attempts FROM eventhub.outbox_event WHERE id = $1',
       [id],
