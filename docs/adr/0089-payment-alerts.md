@@ -66,6 +66,7 @@ years, like the amounts of paid orders. Open alerts are kept.
   is built (D2).
 - A second payment for an order that is already paid was ignored without an alert. ADR-0093 adds
   `second_payment`.
+- A fee split that fails after a payment is a kind of its own, `fee_split_failed` (ADR-0097).
 - Entries from before this change are not turned into alerts. No real payments have been taken.
 
 ## Tests

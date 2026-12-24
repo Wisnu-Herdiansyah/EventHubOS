@@ -12151,7 +12151,7 @@
     "/v1/webhooks/payments": {
       "post": {
         "operationId": "receivePaymentWebhook",
-        "summary": "The payment provider's signed webhook: a payment paid, expired or failed, or a refund made or failed (ADR-0083). 204 when applied or ignored; 401 for a bad or stale signature. Off (404) without a gateway.",
+        "summary": "The payment provider's signed webhook: a payment paid, expired or failed, a refund made or failed (ADR-0083), or a platform fee that could not be moved (ADR-0097). 204 when applied or ignored; 401 for a bad or stale signature. Off (404) without a gateway.",
         "tags": [
           "webhooks"
         ],
@@ -19764,6 +19764,7 @@
               "amount_mismatch",
               "checkout_mismatch",
               "second_payment",
+              "fee_split_failed",
               "refund_without_order",
               "refund_mismatch",
               "refund_conflict",

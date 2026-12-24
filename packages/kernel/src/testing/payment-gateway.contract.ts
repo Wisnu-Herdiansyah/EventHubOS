@@ -5,6 +5,7 @@ import {
   InvalidPaymentRequest,
   RefundRefused,
   type CheckoutRequest,
+  type FeeSplitEvent,
   type PaymentEvent,
   type PaymentGateway,
   type PaymentOutcome,
@@ -37,6 +38,11 @@ export interface PaymentGatewayHarness {
   ): Promise<{ body: string; headers: Record<string, string> }>;
   /** As webhookFor `paid`, for a buyer who pays the same checkout again (ADR-0093). */
   secondPaymentFor(
+    reference: string,
+    sentAt: Date,
+  ): Promise<{ body: string; headers: Record<string, string> }>;
+  /** For a paid checkout whose platform fee could not be moved to EventHub (ADR-0097). */
+  feeSplitWebhookFor(
     reference: string,
     sentAt: Date,
   ): Promise<{ body: string; headers: Record<string, string> }>;
@@ -167,6 +173,26 @@ export function paymentGatewayContract(
       expect(second.providerPaymentId).toMatch(/\S/);
       expect(second.providerPaymentId).not.toBe(first.providerPaymentId);
       expect(second.eventId).not.toBe(first.eventId);
+    });
+
+    it('reports a fee that stayed with the seller, naming the payment (ADR-0097)', async () => {
+      const h = await makeHarness();
+      const r = request(h);
+      await h.gateway.createCheckout(r);
+      const p = await h.webhookFor(r.reference, 'paid', now);
+      const paid = h.gateway.parseWebhook(p.body, p.headers, now) as PaymentEvent;
+      const d = await h.feeSplitWebhookFor(r.reference, now);
+      const e = h.gateway.parseWebhook(d.body, d.headers, now) as FeeSplitEvent;
+      expect(e).toMatchObject({
+        outcome: 'fee_split_failed',
+        providerPaymentId: paid.providerPaymentId,
+        amount: r.platformFee,
+      });
+      expect(e.eventId).not.toBe(paid.eventId);
+      expect(h.gateway.parseWebhook(d.body, d.headers, now)).toEqual(e);
+      expect(rejection(() => h.gateway.parseWebhook(d.body, h.forge(d.body, now), now))).toBe(
+        'signature',
+      );
     });
 
     /** A checkout the provider says was paid, and a refund request for all of it. */

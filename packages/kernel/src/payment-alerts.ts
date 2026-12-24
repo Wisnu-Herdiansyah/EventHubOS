@@ -11,6 +11,8 @@ export const PAYMENT_ALERT_KINDS = [
   'checkout_mismatch',
   /** An order that was already paid was paid again (ADR-0093). */
   'second_payment',
+  /** The buyer paid, but EventHub's fee stayed in the organizer's account (ADR-0097). */
+  'fee_split_failed',
   /** The provider reports a refund EventHub did not ask for. */
   'refund_without_order',
   /** The provider's report of a refund names another refund ID or amount. */
@@ -28,6 +30,7 @@ export const PAYMENT_ALERT_TITLES: Readonly<Record<PaymentAlertKind, string>> = 
   amount_mismatch: 'Wrong amount paid',
   checkout_mismatch: 'Payment through another checkout',
   second_payment: 'Order paid twice',
+  fee_split_failed: 'EventHub fee not received',
   refund_without_order: 'Refund EventHub did not ask for',
   refund_mismatch: 'Refund does not match',
   refund_conflict: 'Order may have been refunded twice',

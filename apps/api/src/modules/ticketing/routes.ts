@@ -7,6 +7,7 @@ import {
   createDomainEvent,
   notFound,
   type Actor,
+  type FeeSplitEvent,
   type PaymentAlertKind,
   type PaymentEvent,
   type PaymentGateway,
@@ -679,6 +680,42 @@ async function tellRefunded(
       correlationId,
     );
   }
+}
+
+/** The order is paid and stays so; EventHub's fee is still with the organizer (ADR-0097). */
+async function applyFeeSplitEvent(
+  pool: Pool,
+  provider: string,
+  e: FeeSplitEvent,
+  correlationId: string,
+): Promise<void> {
+  await withTransaction(pool, {}, async (client) => {
+    const { rows } = await client.query<{
+      out_order_id: string | null;
+      out_organization_id: string | null;
+      out_event_id: string | null;
+    }>('SELECT * FROM eventhub.raise_fee_split_alert($1, $2, $3, $4, $5, $6)', [
+      provider,
+      e.eventId,
+      e.reference,
+      e.providerPaymentId,
+      e.amount,
+      correlationId,
+    ]);
+    const r = rows[0];
+    if (!r?.out_order_id || !r.out_organization_id) return;
+    await setTenantContext(client, r.out_organization_id);
+    await audit(
+      client,
+      r.out_organization_id,
+      SYSTEM,
+      'ticket_order.fee_split_failed',
+      'ticket_order',
+      r.out_order_id,
+      correlationId,
+      { eventId: r.out_event_id, provider, feeRupiah: e.amount },
+    );
+  });
 }
 
 async function applyRefundEvent(
@@ -2011,7 +2048,7 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
       path: '/v1/webhooks/payments',
       operationId: 'receivePaymentWebhook',
       summary:
-        "The payment provider's signed webhook: a payment paid, expired or failed, or a refund made or failed (ADR-0083). 204 when applied or ignored; 401 for a bad or stale signature. Off (404) without a gateway.",
+        "The payment provider's signed webhook: a payment paid, expired or failed, a refund made or failed (ADR-0083), or a platform fee that could not be moved (ADR-0097). 204 when applied or ignored; 401 for a bad or stale signature. Off (404) without a gateway.",
       tags: ['webhooks'],
       idempotent: false,
       idempotencyExempt:
@@ -2039,6 +2076,10 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
         if (!event) return { status: 204, body: null };
         if (event.outcome === 'refund_succeeded' || event.outcome === 'refund_failed') {
           await applyRefundEvent(pool, gateway.name, event, correlationId);
+          return { status: 204, body: null };
+        }
+        if (event.outcome === 'fee_split_failed') {
+          await applyFeeSplitEvent(pool, gateway.name, event, correlationId);
           return { status: 204, body: null };
         }
         const e = event as PaymentEvent;

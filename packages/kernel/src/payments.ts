@@ -143,6 +143,19 @@ export interface RefundEvent {
   occurredAt: Date;
 }
 
+/** The buyer paid, but the platform fee stayed in the seller's account (ADR-0097). */
+export interface FeeSplitEvent {
+  /** The provider's event ID: retried deliveries of one event share it. */
+  eventId: string;
+  outcome: 'fee_split_failed';
+  /** The reference of the payment, which may not be ours. At least one of the two is set. */
+  reference: string | null;
+  providerPaymentId: string | null;
+  /** The fee that was not moved. */
+  amount: Rupiah;
+  occurredAt: Date;
+}
+
 export interface PaymentGateway {
   readonly name: string;
   /** Call only when no account is recorded: a provider may open a second one (ADR-0090). */
@@ -159,13 +172,13 @@ export interface PaymentGateway {
   createRefund(request: RefundRequest): Promise<Refund>;
   /**
    * Verifies and parses one webhook delivery. Returns null for event types that carry no
-   * payment or refund outcome (acknowledged and ignored). Throws WebhookRejected otherwise.
+   * payment, refund or failed-split outcome (acknowledged and ignored). Throws WebhookRejected otherwise.
    */
   parseWebhook(
     rawBody: string,
     headers: Readonly<Record<string, string | undefined>>,
     now: Date,
-  ): PaymentEvent | RefundEvent | null;
+  ): PaymentEvent | RefundEvent | FeeSplitEvent | null;
 }
 
 const isRupiah = (n: number) => Number.isSafeInteger(n);
@@ -365,6 +378,25 @@ export class InMemoryPaymentGateway implements PaymentGateway {
     return this.#paymentWebhook(reference, 'paid', `pay_${randomUUID()}`, sentAt);
   }
 
+  /** Test helper: the signed webhook for a paid checkout whose platform fee could not be moved. */
+  feeSplitWebhookFor(
+    reference: string,
+    sentAt: Date,
+  ): { body: string; headers: Record<string, string> } {
+    const known = this.#checkouts.get(reference);
+    const paymentId = this.#payments.get(reference);
+    if (!known || !paymentId) throw new Error(`in-memory gateway: ${reference} is not paid`);
+    const body = JSON.stringify({
+      id: `evt_${randomUUID()}`,
+      type: 'fee_split_failed',
+      reference,
+      payment_id: paymentId,
+      amount: known.request.platformFee,
+      occurred_at: sentAt.toISOString(),
+    });
+    return { body, headers: this.#sign(body, sentAt, this.#key) };
+  }
+
   #paymentWebhook(
     reference: string,
     outcome: PaymentOutcome | 'other',
@@ -400,7 +432,7 @@ export class InMemoryPaymentGateway implements PaymentGateway {
     rawBody: string,
     headers: Readonly<Record<string, string | undefined>>,
     now: Date,
-  ): PaymentEvent | RefundEvent | null {
+  ): PaymentEvent | RefundEvent | FeeSplitEvent | null {
     const sig = headers[SIGNATURE_HEADER];
     const ts = headers[TIMESTAMP_HEADER];
     if (!sig || !ts || !/^\d{1,12}$/.test(ts)) throw new WebhookRejected('signature');
@@ -419,8 +451,11 @@ export class InMemoryPaymentGateway implements PaymentGateway {
       throw new WebhookRejected('malformed');
     }
     const isRefund = p.type === 'refund_succeeded' || p.type === 'refund_failed';
-    if (!isRefund && p.type !== 'paid' && p.type !== 'expired' && p.type !== 'failed') return null;
-    const subjectId = isRefund ? p.refund_id : p.checkout_id;
+    const isSplit = p.type === 'fee_split_failed';
+    if (!isRefund && !isSplit && p.type !== 'paid' && p.type !== 'expired' && p.type !== 'failed') {
+      return null;
+    }
+    const subjectId = isRefund ? p.refund_id : isSplit ? p.payment_id : p.checkout_id;
     const occurredAt = new Date(String(p.occurred_at));
     if (
       typeof p.id !== 'string' ||
@@ -435,6 +470,7 @@ export class InMemoryPaymentGateway implements PaymentGateway {
       throw new WebhookRejected('malformed');
     }
     const common = { eventId: p.id, reference: p.reference, amount: p.amount, occurredAt };
+    if (isSplit) return { ...common, outcome: 'fee_split_failed', providerPaymentId: subjectId };
     return isRefund
       ? { ...common, outcome: p.type as RefundOutcome, providerRefundId: subjectId }
       : {

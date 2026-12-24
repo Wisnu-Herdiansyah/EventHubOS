@@ -1330,7 +1330,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** The payment provider's signed webhook: a payment paid, expired or failed, or a refund made or failed (ADR-0083). 204 when applied or ignored; 401 for a bad or stale signature. Off (404) without a gateway. */
+        /** The payment provider's signed webhook: a payment paid, expired or failed, a refund made or failed (ADR-0083), or a platform fee that could not be moved (ADR-0097). 204 when applied or ignored; 401 for a bad or stale signature. Off (404) without a gateway. */
         post: operations["receivePaymentWebhook"];
         delete?: never;
         options?: never;
@@ -2551,7 +2551,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             /** @enum {string} */
-            kind: "payment_without_order" | "amount_mismatch" | "checkout_mismatch" | "second_payment" | "refund_without_order" | "refund_mismatch" | "refund_conflict" | "refund_unanswered";
+            kind: "payment_without_order" | "amount_mismatch" | "checkout_mismatch" | "second_payment" | "fee_split_failed" | "refund_without_order" | "refund_mismatch" | "refund_conflict" | "refund_unanswered";
             organizationName: string | null;
             eventName: string | null;
             provider: string;

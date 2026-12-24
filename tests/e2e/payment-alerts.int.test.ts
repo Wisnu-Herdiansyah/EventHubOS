@@ -582,6 +582,94 @@ describe('payment alerts', () => {
     expect(await raise((await newOrder()).reference, 'pay_x')).toBeNull();
   });
 
+  it('tells staff once when a fee stays with the organizer, and leaves the order alone (ADR-0097)', async () => {
+    const o = await newOrder();
+    const payment = `pay_${randomUUID()}`;
+    await o.paid({ payment_id: payment });
+    const fee = 7_000; // 2.5% of 200,000 and 1,000 for each of two tickets
+    // The provider's reference is not ours: the payment finds the order.
+    const again = await deliver({
+      type: 'fee_split_failed',
+      reference: 'provider-own-reference',
+      payment_id: payment,
+      amount: fee - 1,
+    });
+    expect((await again()).statusCode).toBe(204);
+    const alerts = await alertsFor(o.reference);
+    expect(alerts).toMatchObject([
+      {
+        kind: 'fee_split_failed',
+        providerPaymentId: payment,
+        expectedAmountRupiah: fee,
+        reportedAmountRupiah: fee - 1,
+        resolvedAt: null,
+      },
+    ]);
+    expect(alerts[0]!.organizationName).toBeTruthy();
+    expect(alerts[0]!.eventName).toBeTruthy();
+    const { rows } = await pools.migrator.query(
+      `SELECT o.status,
+              (SELECT count(*)::int FROM eventhub.admission_ticket t WHERE t.order_id = o.id) AS tickets,
+              (SELECT array_agg(a.organization_id::text || ' ' || (a.metadata->>'feeRupiah'))
+                 FROM eventhub.audit_event a
+                WHERE a.target_id = o.id AND a.action = 'ticket_order.fee_split_failed') AS audits
+         FROM eventhub.ticket_order o WHERE o.id = $1`,
+      [o.orderId],
+    );
+    expect(rows).toEqual([{ status: 'paid', tickets: 2, audits: [`${o.e.orgId} ${fee - 1}`] }]);
+    await drain();
+    const sent = mailsAbout(o.reference);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.subject).toBe('Payment alert: EventHub fee not received');
+    expect(sent[0]!.text).toContain(`Payment ID: ${payment}`);
+    expect(sent[0]!.text).not.toContain('to return');
+    expect(sent[0]!.text).not.toContain(o.email);
+    // Not something the buyer hears about.
+    expect(inbox.sent.filter((m) => m.to === o.email)).toEqual([]);
+
+    // A refund does not settle the fee: a person does.
+    expect((await refund(o.e, o.orderId)).statusCode).toBeLessThan(300);
+    await refundWebhook((await refundOf(o.orderId)).reference, 'refund_succeeded');
+    expect(await alertsFor(o.reference)).toHaveLength(1);
+  });
+
+  it('finds the order by our reference, and still tells staff without one (ADR-0097)', async () => {
+    const o = await newOrder();
+    await o.paid();
+    await deliver({
+      type: 'fee_split_failed',
+      reference: o.reference,
+      payment_id: 'pay_unknown_here',
+      amount: 7_000,
+    });
+    const found = await alertsFor(o.reference);
+    expect(found).toMatchObject([
+      {
+        kind: 'fee_split_failed',
+        providerPaymentId: 'pay_unknown_here',
+        expectedAmountRupiah: 7_000,
+      },
+    ]);
+    expect(found[0]!.organizationName).toBeTruthy();
+
+    const elsewhere = `other-${randomUUID()}`;
+    await deliver({
+      type: 'fee_split_failed',
+      reference: elsewhere,
+      payment_id: `pay_${randomUUID()}`,
+      amount: 500,
+    });
+    expect(await alertsFor(elsewhere)).toMatchObject([
+      { kind: 'fee_split_failed', organizationName: null, expectedAmountRupiah: null },
+    ]);
+    // An order of another provider is never matched.
+    const { rows } = await pools.app.query<{ out_order_id: string | null }>(
+      `SELECT * FROM eventhub.raise_fee_split_alert('xendit', $1, $2, NULL, 5, 'c')`,
+      [`evt_${randomUUID()}`, o.reference],
+    );
+    expect(rows).toMatchObject([{ out_order_id: null }]);
+  });
+
   it('still takes payments from the previous API version during a deployment (ADR-0093)', async () => {
     const o = await newOrder();
     const { checkout } = await checkoutOf(o.reference);

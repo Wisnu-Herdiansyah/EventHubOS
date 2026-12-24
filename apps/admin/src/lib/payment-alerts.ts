@@ -12,6 +12,8 @@ const NEXT_STEPS: Record<PaymentAlertKind, string> = {
     'The order was not marked as paid. Check at the provider which payment is real, and return any other there.',
   second_payment:
     'The order is paid and its tickets are not affected. Return the second payment at the provider, using its payment ID. The organizer’s Refund button returns the first payment, not this one.',
+  fee_split_failed:
+    'The buyer has paid and any tickets still work. The organizer’s account at the provider kept EventHub’s fee. Look up the reason there by the payment ID, and settle the fee with the organizer.',
   refund_without_order:
     'Check at the provider who made this refund and which payment it belongs to.',
   refund_mismatch:

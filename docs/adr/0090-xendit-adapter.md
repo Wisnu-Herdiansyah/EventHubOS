@@ -62,7 +62,9 @@ The buyer's name and address are not sent to Xendit; a one-time session does not
 4. A payment close to the session's expiry, and whether a session can be paid twice. If so, how the
    second payment is reported: a completed session with another `payment_id` raises an alert, a
    `payment.capture` alone does not (ADR-0093).
-5. The fee split, including when the payment method's own fee leaves too little for it.
+5. The fee split, including when the payment method's own fee leaves too little for it; that
+   `split.payment` is sent to the platform's address, and which `payment_id` and
+   `payment_reference_id` it carries (ADR-0097).
 6. The 1-day and 7-day limits for silent refunds against real refund times.
 
 ## Not decided
@@ -70,7 +72,6 @@ The buyer's name and address are not sent to Xendit; a one-time session does not
 - Which payment methods to offer: all are offered now, including those that cannot be refunded.
 - Live onboarding: the organizer's legal form is required and cannot be changed later. Test mode
   accepts only `CORPORATION`, which is what is sent.
-- What to do when a split fails after a successful payment (`split.payment` webhook, ignored now).
 
 ## Tests
 

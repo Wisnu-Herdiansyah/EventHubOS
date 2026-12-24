@@ -150,12 +150,27 @@ describe('orders on Xendit (simulated)', () => {
     );
     expect(rows[0]).toMatchObject({ tickets: 2, events: 1 });
 
+    // The fee could not be moved (ADR-0097): the documented report leads back to the order.
+    expect((await deliver(xendit.splitFor(reference, 'COMPLETED', new Date()))).statusCode).toBe(
+      204,
+    );
+    expect((await deliver(xendit.splitFor(reference, 'FAILED', new Date()))).statusCode).toBe(204);
+    const split = await pools.migrator.query(
+      `SELECT kind, order_id, expected_amount_rupiah = reported_amount_rupiah AS whole_fee
+         FROM eventhub.payment_alert WHERE reference = $1`,
+      [reference],
+    );
+    expect(split.rows).toEqual([
+      { kind: 'fee_split_failed', order_id: rows[0]!.id, whole_fee: true },
+    ]);
+
     // Paid again (ADR-0093): staff hear about that payment, and the refund returns the first.
     const firstPayment = (JSON.parse(paid.body) as { data: Row }).data.payment_id;
     const second = xendit.webhookFor(reference, 'paid', new Date());
     for (let i = 0; i < 2; i++) expect((await deliver(second)).statusCode).toBe(204);
     const alerts = await pools.migrator.query(
-      'SELECT kind, provider_payment_id FROM eventhub.payment_alert WHERE reference = $1',
+      `SELECT kind, provider_payment_id FROM eventhub.payment_alert
+        WHERE reference = $1 AND kind <> 'fee_split_failed'`,
       [reference],
     );
     expect(alerts.rows).toEqual([
