@@ -90,14 +90,18 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # The runner image also lists Microsoft's package server, which nothing here needs. When it is
+      # unreachable, apt refuses to install anything, and WebKit then lacks its libraries.
+      - name: Use only Ubuntu's package mirror
+        run: sudo grep -rlZ packages.microsoft.com /etc/apt/sources.list.d | xargs -0 -r sudo rm -f --
       - name: Install Chromium, Firefox and WebKit for Playwright (with system packages)
         id: chromium
         continue-on-error: true
         timeout-minutes: 10
         run: pnpm --filter @eventhub/admin exec playwright install --with-deps chromium firefox webkit
       # The Ubuntu package mirror is sometimes unreachable from runners. The ubuntu-24.04 image
-      # already ships the libraries Chromium needs, so install the browsers alone; a library that
-      # were really missing would make the tests fail, never pass.
+      # already ships the libraries Chromium and Firefox need, though not all of WebKit's, so install
+      # the browsers alone; a library that is really missing makes the tests fail, never pass.
       - name: Install browsers for Playwright (browsers only, mirror unreachable)
         if: steps.chromium.outcome == 'failure'
         run: |
