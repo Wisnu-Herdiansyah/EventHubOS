@@ -41,6 +41,8 @@ paymentGatewayContract('xendit (simulated from its documentation)', async () => 
       Promise.resolve(xendit.webhookFor(reference, outcome, sentAt)),
     secondPaymentFor: (reference, sentAt) =>
       Promise.resolve(xendit.webhookFor(reference, 'paid', sentAt)),
+    feeSplitWebhookFor: (reference, sentAt) =>
+      Promise.resolve(xendit.splitFor(reference, 'FAILED', sentAt)),
     refundWebhookFor: (reference, outcome, sentAt) => {
       const r = xendit.refunds.find((x) => x.reference_id === reference)!;
       return Promise.resolve(
@@ -316,6 +318,46 @@ describe('XenditPaymentGateway', () => {
     expect(parse('not json')).toBe('malformed');
     expect(parse('[]')).toBe('malformed');
     expect(parse(withData({ session_type: 'SAVE' }))).toBeNull();
-    expect(parse(JSON.stringify({ event: 'split.payment', data: {} }))).toBeNull();
+    expect(parse(JSON.stringify({ event: 'payment.capture', data: {} }))).toBeNull();
+  });
+
+  it('reads a failed fee split, and ignores a completed one (ADR-0097)', async () => {
+    const { xendit, gateway } = setup();
+    const r = checkout();
+    await gateway.createCheckout(r);
+    xendit.webhookFor(r.reference, 'paid', now);
+    const read = (over: Row = {}) => {
+      const d = JSON.parse(xendit.splitFor(r.reference, 'FAILED', now).body) as { data: Row };
+      const body = JSON.stringify({ ...d, data: { ...d.data, id: 'split-1', ...over } });
+      try {
+        return gateway.parseWebhook(body, { 'x-callback-token': TOKEN });
+      } catch (error) {
+        return (error as WebhookRejected).reason;
+      }
+    };
+    expect(read({ status: 'COMPLETED' })).toBeNull();
+    // The route's own reference is never taken for the order's.
+    expect(read({ payment_reference_id: null })).toEqual({
+      eventId: 'split.payment.failed:split-1',
+      outcome: 'fee_split_failed',
+      reference: null,
+      providerPaymentId: xendit.session(r.reference).payment_id,
+      amount: 7_500,
+      occurredAt: now,
+    });
+    expect(read({ payment_id: 'a b', payment_reference_id: r.reference })).toMatchObject({
+      reference: r.reference,
+      providerPaymentId: null,
+    });
+    for (const over of [
+      { status: 'PENDING' },
+      { id: null },
+      { payment_id: null, payment_reference_id: null },
+      { payment_id: null, payment_reference_id: 'r'.repeat(129) },
+      { amount: 150.45 },
+      { currency: 'PHP' },
+    ]) {
+      expect(read(over), JSON.stringify(over)).toBe('malformed');
+    }
   });
 });

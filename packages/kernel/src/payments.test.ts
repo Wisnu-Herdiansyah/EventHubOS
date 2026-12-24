@@ -19,6 +19,8 @@ paymentGatewayContract('in_memory', async () => {
       Promise.resolve(gateway.webhookFor(reference, outcome, sentAt)),
     secondPaymentFor: (reference, sentAt) =>
       Promise.resolve(gateway.secondPaymentFor(reference, sentAt)),
+    feeSplitWebhookFor: (reference, sentAt) =>
+      Promise.resolve(gateway.feeSplitWebhookFor(reference, sentAt)),
     refundWebhookFor: (reference, outcome, sentAt) =>
       Promise.resolve(gateway.refundWebhookFor(reference, outcome, sentAt)),
     forge: (body, sentAt) => gateway.forge(body, sentAt),

@@ -71,7 +71,7 @@ const paymentAlert = z
     provider: z.string(),
     /** The order's or refund's reference, to find it at the payment provider. */
     reference: z.string(),
-    /** The payment to return, for a second payment (ADR-0093); null for every other kind. */
+    /** The payment to return, for a second payment (ADR-0093), or the one whose fee was not moved (ADR-0097); null for every other kind. */
     providerPaymentId: z.string().nullable(),
     expectedAmountRupiah: z.number().int().nullable(),
     /** Null when the provider has said nothing. */

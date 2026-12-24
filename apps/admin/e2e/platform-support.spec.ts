@@ -153,6 +153,7 @@ test('staff see a payment that needs a person and mark it as handled (ADR-0089)'
   await makeStaff(staff.email);
   const key = await enableMfaViaApi(staff.token);
   const reference = `ord-${randomBytes(16).toString('hex')}`;
+  const unsplit = `ord-${randomBytes(16).toString('hex')}`;
   const twice = `ord-${randomBytes(16).toString('hex')}`;
   const { default: pg } = await import('pg');
   const client = new pg.Client({ connectionString: process.env.E2E_FIXTURE_DATABASE_URL });
@@ -171,12 +172,19 @@ test('staff see a payment that needs a person and mark it as handled (ADR-0089)'
          FROM eventhub.organization LIMIT 1`,
       [twice, `pay_${twice}`],
     );
+    // EventHub's fee stayed with the organizer (ADR-0097).
+    await client.query(
+      `SELECT eventhub.raise_fee_split_alert('in_memory', $1, $1, $2, 7000, 'e2e')`,
+      [unsplit, `pay_${unsplit}`],
+    );
   } finally {
     await client.end();
   }
 
   const mail = await mailMessage(staff.email, 'payment_alert');
-  expect(mail.subject).toBe('Payment alert: Payment for an order that is not here');
+  expect(mail.subject).toMatch(
+    /^Payment alert: (Payment for an order that is not here|EventHub fee not received)$/,
+  );
 
   await signInWithCode(page, staff.email, key);
   await page.goto('/platform');
@@ -188,6 +196,10 @@ test('staff see a payment that needs a person and mark it as handled (ADR-0089)'
   await expect(second).toContainText('Order paid twice');
   await expect(second).toContainText(`Payment ID: pay_${twice}`);
   await expect(second).toContainText('Return the second payment at the provider');
+  const split = open.getByRole('row').filter({ hasText: unsplit });
+  await expect(split).toContainText('EventHub fee not received');
+  await expect(split).toContainText(`Payment ID: pay_${unsplit}`);
+  await expect(split).toContainText('settle the fee with the organizer');
   await expect(row).toContainText(/\d{2}:\d{2} UTC(?! UTC)/);
   await expectAccessible(page);
 

@@ -97,6 +97,33 @@ export class SimulatedXendit {
     };
   }
 
+  /** The split of a paid session's fee, as documented for `split.payment`. */
+  splitFor(reference: string, status: 'COMPLETED' | 'FAILED', sentAt: Date) {
+    const s = this.session(reference);
+    const rule = this.calls.find((c) => c.path === '/split_rules')!.body as {
+      routes: { flat_amount: number; reference_id: string; destination_account_id: string }[];
+    };
+    const route = rule.routes[0]!;
+    return this.delivery(
+      'split.payment',
+      {
+        id: randomBytes(12).toString('hex'),
+        split_rule_id: `splitru_${randomUUID()}`,
+        reference_id: route.reference_id,
+        payment_id: s.payment_id,
+        // Not documented for a session: it may be Xendit's own.
+        payment_reference_id: `xendit-${randomUUID()}`,
+        source_account_id: s.business_id,
+        destination_account_id: route.destination_account_id,
+        status,
+        amount: route.flat_amount,
+        currency: 'IDR',
+        ...(status === 'FAILED' ? { failure_code: 'INSUFFICIENT_BALANCE' } : {}),
+      },
+      sentAt,
+    );
+  }
+
   webhookFor(reference: string, outcome: string, sentAt: Date) {
     const s = this.session(reference);
     if (outcome === 'other') return this.delivery('payment.failure', s, sentAt);

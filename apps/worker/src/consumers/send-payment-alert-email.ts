@@ -48,7 +48,11 @@ export function sendPaymentAlertConsumer(
           `Organization: ${a.out_organization ?? 'unknown'}`,
           `Provider: ${a.out_provider}`,
           `Reference: ${a.out_reference}`,
-          ...(a.out_payment_id ? [`Payment ID to return: ${a.out_payment_id}`] : []),
+          ...(a.out_payment_id
+            ? [
+                `${p.kind === 'second_payment' ? 'Payment ID to return' : 'Payment ID'}: ${a.out_payment_id}`,
+              ]
+            : []),
           ...(a.out_expected ? [`Expected: ${rupiah(a.out_expected)}`] : []),
           ...(a.out_reported ? [`Reported by the provider: ${rupiah(a.out_reported)}`] : []),
         ];

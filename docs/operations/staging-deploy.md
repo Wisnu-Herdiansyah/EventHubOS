@@ -55,7 +55,7 @@ About 10 minutes.
 scripts/staging/03-database.sh
 ```
 
-Two Cloud Run jobs: the first creates the three roles, the second applies the 55 migrations.
+Two Cloud Run jobs: the first creates the three roles, the second applies the 56 migrations.
 Expect the second to end with `migrations: applied [...]`. This is verification step 1.
 The jobs need only the rights Google documents for `postgres` (ADR-0096); if one is still refused,
 report the error text.

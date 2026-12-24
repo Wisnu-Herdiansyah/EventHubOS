@@ -7,6 +7,7 @@ import {
   WebhookRejected,
   type Checkout,
   type CheckoutRequest,
+  type FeeSplitEvent,
   type PaymentEvent,
   type PaymentGateway,
   type Refund,
@@ -200,7 +201,7 @@ export class XenditPaymentGateway implements PaymentGateway {
   parseWebhook(
     rawBody: string,
     headers: Readonly<Record<string, string | undefined>>,
-  ): PaymentEvent | RefundEvent | null {
+  ): PaymentEvent | RefundEvent | FeeSplitEvent | null {
     // A fixed token, not a signature, and no signed time: retries come for 24 hours, so age
     // cannot be a rule. A repeat is stopped by its event ID, recorded once by the caller.
     const token = headers['x-callback-token'];
@@ -247,10 +248,42 @@ export class XenditPaymentGateway implements PaymentGateway {
           providerRefundId: id,
         };
       }
+      case 'split.payment':
+        return this.#feeSplit(p, data);
       default:
         // `payment.failure` included: the buyer may try again in the same session.
         return null;
     }
+  }
+
+  /** Our only split is the platform fee (ADR-0097). `reference_id` is the route's, not the order's. */
+  #feeSplit(p: Json, data: Json): FeeSplitEvent | null {
+    if (data.status === 'COMPLETED') return null;
+    const id = text(data.id);
+    const payment = text(data.payment_id);
+    const providerPaymentId = payment && PAYMENT_ID.test(payment) ? payment : null;
+    const given = text(data.payment_reference_id);
+    const reference = given && given.length <= 128 ? given : null;
+    const occurredAt = new Date(text(p.created) ?? '');
+    if (
+      data.status !== 'FAILED' ||
+      !id ||
+      (!providerPaymentId && !reference) ||
+      typeof data.amount !== 'number' ||
+      !Number.isSafeInteger(data.amount) ||
+      data.currency !== 'IDR' ||
+      Number.isNaN(occurredAt.getTime())
+    ) {
+      throw new WebhookRejected('malformed');
+    }
+    return {
+      eventId: `split.payment.failed:${id}`,
+      outcome: 'fee_split_failed',
+      reference,
+      providerPaymentId,
+      amount: data.amount,
+      occurredAt,
+    };
   }
 
   #common(p: Json, data: Json) {
