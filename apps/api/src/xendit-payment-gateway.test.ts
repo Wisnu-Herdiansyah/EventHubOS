@@ -218,12 +218,30 @@ describe('XenditPaymentGateway', () => {
     };
     expect(await outcome(400, 'INSUFFICIENT_BALANCE')).toBe('insufficient_balance');
     // Bank virtual accounts and convenience stores cannot be refunded.
-    expect(await outcome(403, 'REFUND_NOT_SUPPORTED')).toBe('refused');
-    expect(await outcome(403, 'INELIGIBLE_TRANSACTION')).toBe('refused');
+    expect(await outcome(403, 'REFUND_NOT_SUPPORTED')).toBe('not_refundable');
+    expect(await outcome(403, 'INELIGIBLE_TRANSACTION')).toBe('not_refundable');
+    // Refused now, but not because of how the buyer paid.
+    expect(await outcome(400, 'INELIGIBLE_TRANSACTION_STATUS')).toBe('refused');
+    expect(await outcome(403, 'PARTIAL_REFUND_NOT_SUPPORTED')).toBe('refused');
     // Money may already have moved, or may yet.
-    for (const code of ['REFUND_AMOUNT_EXCEEDED', 'REFUND_IN_PROGRESS', 'SERVER_ERROR']) {
+    for (const code of [
+      'REFUND_AMOUNT_EXCEEDED',
+      'REFUND_IN_PROGRESS',
+      'REFUND_TEMPORARILY_UNAVAILABLE',
+      'SERVER_ERROR',
+    ]) {
       expect(await outcome(code === 'SERVER_ERROR' ? 500 : 400, code), code).toBe('unknown');
     }
+    // Xendit may say it when asked for the payment's refunds.
+    const listed = setup();
+    const lr = await paid(listed);
+    listed.xendit.override = (c) =>
+      c.path.startsWith('/v3/refunds') && c.method === 'GET'
+        ? listed.xendit.error(403, 'REFUND_NOT_SUPPORTED')
+        : undefined;
+    await expect(listed.gateway.createRefund(lr)).rejects.toMatchObject({
+      reason: 'not_refundable',
+    });
     // A refund already reported as failed.
     const s = setup();
     const r = await paid(s);

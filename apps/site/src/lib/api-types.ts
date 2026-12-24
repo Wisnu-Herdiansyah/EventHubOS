@@ -2126,6 +2126,10 @@ export interface components {
             underWay: number;
             refunded: number;
             failed: number;
+            repayDirectly: {
+                orders: number;
+                amountRupiah: number;
+            };
             elsewhere: number;
         };
         EventReport: {
@@ -3019,7 +3023,7 @@ export interface components {
             amountRupiah: number;
             platformFeeReturnedRupiah: number;
             sent: boolean;
-            failureReason: ("insufficient_balance" | "refused" | "provider_failed") | null;
+            failureReason: ("insufficient_balance" | "refused" | "provider_failed" | "not_refundable") | null;
             requestedAt: string;
         };
         TicketType: {

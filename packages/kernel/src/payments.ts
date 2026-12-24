@@ -109,10 +109,14 @@ export interface Refund {
 /**
  * The provider answered that it will not make this refund, so nothing was or will be sent back.
  * Any other error means the outcome is unknown: ask again with the same reference.
+ *
+ * `not_refundable`: this payment can never be refunded through the provider, because of how the
+ * buyer paid or because its time limit has passed (ADR-0091). `refused`: any other no.
  */
+export type RefundRefusal = 'insufficient_balance' | 'refused' | 'not_refundable';
 export class RefundRefused extends Error {
-  readonly reason: 'insufficient_balance' | 'refused';
-  constructor(reason: 'insufficient_balance' | 'refused') {
+  readonly reason: RefundRefusal;
+  constructor(reason: RefundRefusal) {
     super(`refund refused: ${reason}`);
     this.name = 'RefundRefused';
     this.reason = reason;
@@ -221,6 +225,9 @@ export function assertRefundRequest(r: RefundRequest): void {
 /** How old a signed webhook may be before it is refused as a replay. */
 export const PAYMENT_WEBHOOK_TOLERANCE_MS = 5 * 60_000;
 
+/** A payment of exactly this amount cannot be refunded by the in-memory gateway (ADR-0091). */
+export const IN_MEMORY_NOT_REFUNDABLE_RUPIAH = 13_000;
+
 const SIGNATURE_HEADER = 'x-in-memory-signature';
 const TIMESTAMP_HEADER = 'x-in-memory-timestamp';
 
@@ -304,6 +311,9 @@ export class InMemoryPaymentGateway implements PaymentGateway {
         c.request.sellerAccountId === request.sellerAccountId,
     );
     if (!paid) return Promise.reject(new RefundRefused('refused'));
+    if (request.amount === IN_MEMORY_NOT_REFUNDABLE_RUPIAH) {
+      return Promise.reject(new RefundRefused('not_refundable'));
+    }
     const refund: Refund = { providerRefundId: `rfd_${randomUUID()}` };
     this.#refunds.set(request.reference, { request: structuredClone(request), refund });
     return Promise.resolve({ ...refund });

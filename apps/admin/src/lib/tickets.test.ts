@@ -48,6 +48,10 @@ describe('refundFailureText', () => {
     expect(refundFailureText('insufficient_balance')).toMatch(/not have enough balance.*still has/);
     expect(refundFailureText('refused')).toMatch(/provider refused it/);
     expect(refundFailureText('provider_failed')).toMatch(/could not send the money/);
+    // Trying again is no use, so it says what to do instead (ADR-0091).
+    expect(refundFailureText('not_refundable')).toMatch(
+      /cannot be refunded through.*Repay the buyer directly.*tickets still work/,
+    );
   });
 });
 
@@ -56,13 +60,28 @@ describe('eventRefundResult', () => {
     eventRefundResult({
       remaining: 0,
       stopped: null,
-      refunds: { toRefund: { orders: 0 }, failed: 0 },
+      refunds: { toRefund: { orders: 0 }, failed: 0, repayDirectly: { orders: 0 } },
       ...over,
     });
 
   it('says whether everything was sent, and what is left when it was not', () => {
     expect(run()).toMatchObject({ tone: 'success', message: expect.stringMatching(/All refunds/) });
-    const left = { refunds: { toRefund: { orders: 3 }, failed: 1 }, remaining: 2 };
+    const left = {
+      refunds: { toRefund: { orders: 3 }, failed: 1, repayDirectly: { orders: 0 } },
+      remaining: 2,
+    };
+    expect(
+      run({ refunds: { toRefund: { orders: 1 }, failed: 1, repayDirectly: { orders: 2 } } }),
+    ).toMatchObject({
+      tone: 'warning',
+      message: expect.stringMatching(/^3 orders could not.*Repay 2 orders directly/),
+    });
+    expect(
+      run({ refunds: { toRefund: { orders: 0 }, failed: 0, repayDirectly: { orders: 1 } } }),
+    ).toMatchObject({
+      tone: 'warning',
+      message: expect.stringMatching(/^1 order could not.*Repay 1 order directly/),
+    });
     for (const [stopped, text] of [
       ['insufficient_balance', /not have enough balance.*Still to refund: 3 orders/],
       ['payment_provider_unavailable', /not answering.*Still to refund: 3 orders/],
@@ -73,9 +92,10 @@ describe('eventRefundResult', () => {
         message: expect.stringMatching(text),
       });
     }
-    expect(run({ refunds: { toRefund: { orders: 1 }, failed: 1 } }).message).toMatch(
-      /^1 order could not be refunded/,
-    );
+    expect(
+      run({ refunds: { toRefund: { orders: 1 }, failed: 1, repayDirectly: { orders: 0 } } })
+        .message,
+    ).toMatch(/^1 order could not be refunded/);
   });
 });
 

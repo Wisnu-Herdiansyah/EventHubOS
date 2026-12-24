@@ -17848,6 +17848,26 @@
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
           },
+          "repayDirectly": {
+            "type": "object",
+            "properties": {
+              "orders": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "amountRupiah": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "orders",
+              "amountRupiah"
+            ],
+            "additionalProperties": false
+          },
           "elsewhere": {
             "type": "integer",
             "minimum": -9007199254740991,
@@ -17859,6 +17879,7 @@
           "underWay",
           "refunded",
           "failed",
+          "repayDirectly",
           "elsewhere"
         ],
         "additionalProperties": false
@@ -22046,7 +22067,8 @@
                 "enum": [
                   "insufficient_balance",
                   "refused",
-                  "provider_failed"
+                  "provider_failed",
+                  "not_refundable"
                 ]
               },
               {

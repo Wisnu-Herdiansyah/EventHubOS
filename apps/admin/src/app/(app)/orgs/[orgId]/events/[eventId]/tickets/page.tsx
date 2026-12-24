@@ -129,9 +129,20 @@ export default async function TicketsPage({
         description="Sell tickets on the event page. Buyers pay on the payment provider’s page; their tickets are held for 15 minutes while they do."
       />
       <Toast message={notice} />
+      {sp.notice === 'repay' ? (
+        <Notice tone="warning">
+          The payment provider cannot refund that order, so no money was sent back. Repay the buyer
+          directly. The order is marked “Repay directly” below.
+        </Notice>
+      ) : null}
 
       {refunds &&
-      refunds.toRefund.orders + refunds.underWay + refunds.refunded + refunds.elsewhere > 0 ? (
+      refunds.toRefund.orders +
+        refunds.underWay +
+        refunds.refunded +
+        refunds.repayDirectly.orders +
+        refunds.elsewhere >
+        0 ? (
         <Card
           title="Refund everyone"
           titleId="refund-everyone-heading"
@@ -150,6 +161,15 @@ export default async function TicketsPage({
               <>
                 <dt>Did not go through</dt>
                 <dd>{refunds.failed}, included in “To refund”</dd>
+              </>
+            ) : null}
+            {refunds.repayDirectly.orders > 0 ? (
+              <>
+                <dt>Repay directly</dt>
+                <dd>
+                  {refunds.repayDirectly.orders} ({rupiah(refunds.repayDirectly.amountRupiah)}): the
+                  payment provider cannot refund these. The Orders table marks them.
+                </dd>
               </>
             ) : null}
             {refunds.elsewhere > 0 ? (
@@ -308,6 +328,9 @@ export default async function TicketsPage({
                           Paid {rupiah(o.paidAmountRupiah)}
                         </span>
                       ) : null}
+                      {o.refund?.failureReason === 'not_refundable' ? (
+                        <Badge tone="warning">Repay directly</Badge>
+                      ) : null}
                       {o.refund?.status === 'failed' ? (
                         <span className="text-secondary text-sm">
                           {refundFailureText(o.refund.failureReason)}
@@ -347,6 +370,8 @@ export default async function TicketsPage({
                         cell: (o: Order) => {
                           const resume =
                             o.status === 'refund_pending' && o.refund !== null && !o.refund.sent;
+                          // Nothing to try again: the organizer repays the buyer (ADR-0091).
+                          if (o.refund?.failureReason === 'not_refundable') return null;
                           return resume || o.status === 'paid' || o.status === 'needs_review' ? (
                             <RefundOrderDialog
                               {...at}
