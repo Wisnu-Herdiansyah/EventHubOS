@@ -42,6 +42,7 @@ import {
 } from './consumers/send-guest-ticket-email.ts';
 import { sendPaymentAlertConsumer } from './consumers/send-payment-alert-email.ts';
 import { sendOrderRefundedConsumer } from './consumers/send-refund-email.ts';
+import { sendSecondPaymentConsumer } from './consumers/send-second-payment-email.ts';
 import { sendTicketsIssuedConsumer } from './consumers/send-ticket-email.ts';
 import {
   sendPasswordChangedEmailConsumer,
@@ -132,6 +133,7 @@ const consumers = [
   sendRegistrationDeclinedConsumer(emailSender),
   sendTicketsIssuedConsumer(emailSender, { publicSiteUrl: config.publicSiteUrl }),
   sendOrderRefundedConsumer(emailSender),
+  sendSecondPaymentConsumer(emailSender),
   sendPaymentAlertConsumer(emailSender, { appBaseUrl: config.appBaseUrl }),
   sendGuestTicketConsumer(emailSender, { publicSiteUrl: config.publicSiteUrl }),
   sendGuestWithdrawnConsumer(emailSender),

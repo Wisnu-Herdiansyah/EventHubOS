@@ -29,6 +29,8 @@ const CLASSES: Readonly<Record<string, EmailClass>> = {
   payment_alert: 'transactional',
   // ADR-0083: their money and tickets changed.
   order_refunded: 'transactional',
+  // ADR-0094: they paid an order twice.
+  second_payment: 'transactional',
   // ADR-0085: a ticket was given to them, or taken back.
   guest_ticket: 'transactional',
   guest_ticket_withdrawn: 'transactional',

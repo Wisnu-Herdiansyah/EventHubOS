@@ -19,6 +19,7 @@ import { buildApp } from '../../apps/api/src/app.ts';
 import { DatabaseSessionAuthenticator } from '../../apps/api/src/modules/identity/authenticator.ts';
 import { setPlatformStaff } from '../../apps/api/src/modules/platform/staff-admin.ts';
 import { sendPaymentAlertConsumer } from '../../apps/worker/src/consumers/send-payment-alert-email.ts';
+import { sendSecondPaymentConsumer } from '../../apps/worker/src/consumers/send-second-payment-email.ts';
 import { OutboxDispatchPublisher } from '../../apps/worker/src/outbox-dispatch-publisher.ts';
 import { relayOnce } from '../../apps/worker/src/outbox-relay.ts';
 import { raisePaymentAlertsOnce } from '../../apps/worker/src/payment-alerts.ts';
@@ -57,6 +58,7 @@ describe('payment alerts', () => {
   const inbox = new InMemoryEmailSender();
   const publisher = new OutboxDispatchPublisher(pools.worker, [
     sendPaymentAlertConsumer(inbox, { appBaseUrl: APP }),
+    sendSecondPaymentConsumer(inbox),
   ]);
   let app: FastifyInstance;
   let staff: FixtureUser;
@@ -416,6 +418,71 @@ describe('payment alerts', () => {
     await drain();
     expect(mailsAbout(`Payment ID to return: ${b}`)).toHaveLength(1);
     expect(mailsAbout(b)[0]!.subject).toBe('Payment alert: Order paid twice');
+  });
+
+  it('tells the buyer once per second payment, and whether their tickets work (ADR-0094)', async () => {
+    const mine = (email: string) =>
+      inbox.sent.filter((m) => m.to === email && m.template === 'second_payment');
+    const STILL = 'The tickets you already have still work.';
+    const o = await newOrder();
+    await o.paid({ payment_id: 'pay_1' });
+    await o.paid({ payment_id: 'pay_1' });
+    await drain();
+    expect(mine(o.email)).toEqual([]);
+
+    const second = `pay_${randomUUID()}`;
+    const again = await o.paid({ payment_id: second, amount: 175_000 });
+    await again();
+    await o.paid({ payment_id: second });
+    await drain();
+    expect(mine(o.email)).toHaveLength(1);
+    const { subject, text } = mine(o.email)[0]!;
+    expect(subject).toMatch(/^We received a second payment: /);
+    expect(text).toContain('Hello Ayu Lestari,');
+    expect(text).toContain('another payment of Rp 175.000');
+    expect(text).toContain('Please do not pay again.');
+    expect(text).toContain(STILL);
+    expect(text).toContain(`Order reference: ${o.reference}`);
+    expect(text).not.toContain(second);
+    expect(text).not.toMatch(/https?:/);
+
+    // While a refund is under way the tickets are on hold.
+    await refund(o.e, o.orderId);
+    await o.paid({ payment_id: `pay_${randomUUID()}` });
+    await drain();
+    expect(mine(o.email)).toHaveLength(2);
+    expect(mine(o.email)[1]!.text).not.toContain(STILL);
+
+    // A wrong amount waits for review, so there are no tickets.
+    const wrong = await newOrder();
+    await wrong.paid({ amount: 150_000, payment_id: 'pay_1' });
+    await wrong.paid({ payment_id: `pay_${randomUUID()}` });
+    await drain();
+    expect(mine(wrong.email)).toHaveLength(1);
+    expect(mine(wrong.email)[0]!.text).not.toContain(STILL);
+
+    // Another organization cannot read it, nor can the API's role.
+    const a = (await alertsFor(wrong.reference)).find((x) => x.kind === 'second_payment');
+    const details = (pool: typeof pools.app, org: string) =>
+      pool.query('SELECT * FROM eventhub.second_payment_details($1, $2)', [a!.id, org]);
+    expect((await details(pools.worker, wrong.e.orgId)).rows).toHaveLength(1);
+    expect((await details(pools.worker, o.e.orgId)).rows).toEqual([]);
+    await expect(details(pools.app, wrong.e.orgId)).rejects.toThrow(/permission denied/);
+  });
+
+  it('writes to nobody once the buyer is removed, and still alerts staff (ADR-0094)', async () => {
+    const o = await newOrder();
+    await o.paid({ payment_id: 'pay_1' });
+    await pools.migrator.query(
+      `UPDATE eventhub.ticket_order SET buyer_email = NULL, buyer_name = NULL,
+              personal_data_erased_at = now() WHERE id = $1`,
+      [o.orderId],
+    );
+    const sent = inbox.sent.length;
+    await o.paid({ payment_id: `pay_${randomUUID()}` });
+    await drain();
+    expect(inbox.sent.slice(sent).filter((m) => m.template === 'second_payment')).toEqual([]);
+    expect(mailsAbout(o.reference)).toHaveLength(1);
   });
 
   it('raises a second payment while a wrong amount waits, and never without both IDs (ADR-0093)', async () => {
