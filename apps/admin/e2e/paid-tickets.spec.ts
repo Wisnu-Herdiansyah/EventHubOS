@@ -43,7 +43,15 @@ const providerReports = (
   reference: string,
   checkoutId: string,
   amount: number,
-) => providerSends({ type: outcome, reference, checkout_id: checkoutId, amount });
+  paymentId?: string,
+) =>
+  providerSends({
+    type: outcome,
+    reference,
+    checkout_id: checkoutId,
+    amount,
+    payment_id: paymentId,
+  });
 
 test('an organizer sells tickets, a buyer pays, gets a ticket per seat, each admits one person at the door, and a refund takes it all back (ADR-0081, ADR-0082, ADR-0083)', async ({
   page,
@@ -289,7 +297,14 @@ test('a buyer names a guest, who gets their own ticket and is on the door list (
     },
     t.owner.token,
   );
-  await providerReports('paid', o.reference, o.paymentUrl.split('/').pop() ?? '', 300_000);
+  const checkout = o.paymentUrl.split('/').pop() ?? '';
+  await providerReports('paid', o.reference, checkout, 300_000, 'pay_first');
+
+  // Paid a second time by mistake: the buyer is told, and nothing else changes (ADR-0094).
+  await providerReports('paid', o.reference, checkout, 300_000, `pay_${o.reference}`);
+  const twice = await mailMessage(email, 'second_payment');
+  expect(twice.text).toContain('another payment of Rp 300.000');
+  expect(twice.text).toContain('Please do not pay again.');
 
   // The buyer's email leads to the order page.
   const link = /https?:\/\/\S+\/orders\/ord-[0-9a-f]{32}/.exec(

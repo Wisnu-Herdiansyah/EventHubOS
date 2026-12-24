@@ -63,6 +63,8 @@ const SYSTEM: Actor = { type: 'system', id: null };
 export const TICKETS_ISSUED = 'ticket_order.tickets_issued';
 /** Outbox: the buyer's money went back; the worker tells them (ADR-0083). */
 export const ORDER_REFUNDED = 'ticket_order.refunded';
+/** Outbox: a paid order was paid again; the worker tells the buyer (ADR-0094). */
+export const SECOND_PAYMENT_RECEIVED = 'ticket_order.second_payment_received';
 /** Outbox: a ticket went to a new holder (ADR-0085); the worker emails it to them. */
 export const TICKET_GUEST_NAMED = 'ticket_order.guest_named';
 /** Outbox: a guest's ticket no longer works (ADR-0085); the worker tells them. */
@@ -2064,13 +2066,15 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
           ) {
             await raisePaymentAlert(client, r.out_result, gateway.name, e, correlationId);
           }
+          let secondPaymentAlert: string | null = null;
           if (r.out_result === 'second_payment') {
             // The order keeps its first payment; staff return this one (ADR-0093).
             const raised = await client.query<{ id: string | null }>(
               'SELECT eventhub.raise_second_payment_alert($1, $2, $3, $4, $5) AS id',
               [gateway.name, e.reference, e.providerPaymentId, e.amount, correlationId],
             );
-            if (!raised.rows[0]!.id) return; // this payment is already known
+            secondPaymentAlert = raised.rows[0]!.id;
+            if (!secondPaymentAlert) return; // this payment is already known
           }
           if (!r.out_order_id || !r.out_organization_id || r.out_result === 'ignored') return;
           await setTenantContext(client, r.out_organization_id);
@@ -2089,6 +2093,21 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
               ...(e.outcome === 'paid' ? { paidAmountRupiah: e.amount } : {}),
             },
           );
+          if (secondPaymentAlert) {
+            await enqueueEvent(
+              client,
+              createDomainEvent({
+                eventType: SECOND_PAYMENT_RECEIVED,
+                schemaVersion: 1,
+                actor: SYSTEM,
+                organizationId: r.out_organization_id,
+                aggregateType: 'ticket_order',
+                aggregateId: r.out_order_id,
+                correlationId,
+                payload: { alertId: secondPaymentAlert },
+              }),
+            );
+          }
           if (r.out_result !== 'paid' && r.out_result !== 'paid_late') return;
           // ADR-0082: the buyer becomes an attendee and gets one ticket per seat, in the same
           // transaction as the payment, so a paid order never lacks its tickets.

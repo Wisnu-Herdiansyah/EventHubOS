@@ -17,7 +17,7 @@ payment looked like a repeated report of the first, so EventHub ignored it and n
 - **A paid order paid by another payment** raises a `second_payment` alert (ADR-0089). It shows the
   payment ID, because both payments share the order's reference. Also after a refund, or while a wrong
   amount waits for review.
-- **The order does not change:** no extra tickets, no second email to the buyer. It never closes
+- **The order does not change:** no extra tickets. It never closes
   itself; staff return the money at the provider and mark it as handled.
 - **One alert per payment,** by unique index, however many events report it. The organization's audit
   log gets `ticket_order.second_payment` with the amount.
@@ -32,7 +32,7 @@ payment looked like a repeated report of the first, so EventHub ignored it and n
 - Xendit's documentation does not say whether a session can be paid twice, or how that is reported.
   It also sends `payment.capture` for each payment, which the adapter ignores. If a second payment
   comes only that way, no alert is raised. To verify in test mode (ADR-0090) before staging.
-- The organizer and the buyer are not told by EventHub. Staff see it and contact them.
+- The organizer is not told by EventHub. The buyer is (ADR-0094).
 - The money is returned at the provider, by hand.
 
 ## Tests
