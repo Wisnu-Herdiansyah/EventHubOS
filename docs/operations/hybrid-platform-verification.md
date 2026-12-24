@@ -9,21 +9,27 @@ Setup steps for the product owner are in `staging-setup.md`, and the deployment 
 
 ## Steps
 
-1. **Roles and RLS.** Run the bootstrap and migration jobs from the `api` image. Expect all 54
+1. **Roles and RLS.** Run the bootstrap and migration jobs from the `api` image. Expect all 55
    migrations to apply and the three roles to exist without `BYPASSRLS`. Cloud SQL's `postgres`
-   user is not a full superuser, so a permission error here is the first thing to look for.
+   user is not a full superuser. The jobs are tested with the rights Google documents for it
+   (ADR-0096), so a permission error here means the real ones differ: report its text.
 2. **Database connections (ADR-0057).** The API, worker and jobs connect through the Cloud SQL
    socket Cloud Run mounts, with the instance attached to each service. Confirm the instance has
    no public address open to the internet, and that a service without the instance attached
    cannot connect.
-3. **Integration suite.** Run `pnpm test:integration` against a disposable database on the
-   instance. Expect every test to pass, including tenant isolation and idempotency.
+3. **Integration suite.** CI runs it on every change with the bootstrap limited to Cloud SQL's
+   documented rights (ADR-0096). Its setup needs a superuser, which Cloud SQL does not offer, so it
+   is not run against the instance; steps 1, 5 and 6 cover the real one.
 4. **Images.** Run `pnpm test:live` with `GCS_CONTRACT_BUCKET` set to a private test bucket.
    Expect the contract and the "private and uncached" test to pass.
-5. **API and worker on Cloud Run.** Deploy both from the images CI builds. Check
-   `/health/ready`, and that the worker delivers a verification email.
-6. **Admin and site on Vercel.** Deploy both pointing at the API. Sign in, publish an event, and
-   open its public page on a wildcard preview domain.
+5. **API and worker on Cloud Run.** Deploy both with the scripts. Check `/health/ready`, and that
+   the worker delivers a verification email. With the email webhook set, send to the provider's
+   bounce test address and check that the address is recorded as bounced (ADR-0043).
+6. **Admin and site on Vercel.** Deploy both pointing at the API. Publish the legal documents, then
+   sign in, create an organization, publish an event, and open its public page on the wildcard
+   domain. Register for it and check in with the emailed QR code. Grant yourself platform staff,
+   turn on two-step verification, and open the Platform page. Confirm that ticket sales are
+   unavailable: no payment gateway is set in staging (ADR-0090).
 7. **Visitor addresses (ADR-0058).** With the shared key set on the API and both apps:
    - sign in wrongly from one browser until it is limited, and confirm another network can still
      sign in;

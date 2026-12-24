@@ -26,9 +26,24 @@ export default async function setup(project: TestProject): Promise<() => Promise
     );
   }
   const database = `eventhub_test_${randomBytes(6).toString('hex')}`;
+  // The bootstrap runs as an administrator with only the rights Cloud SQL gives (ADR-0096).
+  const operator = `${database}_admin`;
+  const operatorPassword = randomBytes(24).toString('hex');
   const admin = new pg.Client({ connectionString: adminUrl });
   await admin.connect();
-  await admin.query(`CREATE DATABASE ${admin.escapeIdentifier(database)}`);
+  await admin.query(
+    `CREATE ROLE ${operator} LOGIN CREATEDB CREATEROLE PASSWORD '${operatorPassword}'`,
+  );
+  // Roles belong to the server, so an earlier run may have made them as someone else.
+  const { rows: existing } = await admin.query<{ rolname: string }>(
+    'SELECT rolname FROM pg_roles WHERE rolname = ANY ($1::text[])',
+    [Object.values(ROLE_NAMES)],
+  );
+  for (const { rolname } of existing) {
+    await admin.query(`ALTER ROLE ${rolname} NOBYPASSRLS`);
+    await admin.query(`GRANT ${rolname} TO ${operator} WITH ADMIN TRUE, INHERIT FALSE, SET FALSE`);
+  }
+  await admin.query(`CREATE DATABASE ${database} OWNER ${operator}`);
   await admin.end();
 
   const passwords = {
@@ -37,12 +52,7 @@ export default async function setup(project: TestProject): Promise<() => Promise
     worker: randomBytes(24).toString('hex'),
   };
   const dbAdmin = new pg.Client({
-    connectionString: withCredentials(
-      adminUrl,
-      new URL(adminUrl).username,
-      decodeURIComponent(new URL(adminUrl).password),
-      database,
-    ),
+    connectionString: withCredentials(adminUrl, operator, operatorPassword, database),
   });
   await dbAdmin.connect();
   await bootstrapDatabase(dbAdmin, database, passwords);
@@ -67,6 +77,7 @@ export default async function setup(project: TestProject): Promise<() => Promise
     await teardown.query(
       `DROP DATABASE IF EXISTS ${teardown.escapeIdentifier(database)} WITH (FORCE)`,
     );
+    await teardown.query(`DROP ROLE IF EXISTS ${operator}`);
     await teardown.end();
   };
 }

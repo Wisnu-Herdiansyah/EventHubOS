@@ -6,7 +6,7 @@ Who may run this: operators with the migrator database credentials.
 
 1. The person signs up for an EventHub account (or uses their existing one) with their work
    email.
-2. Run, with `EVENTHUB_ENV` and `DATABASE_MIGRATOR_URL` set:
+2. Run, with `EVENTHUB_ENV` and `DATABASE_MIGRATOR_URL` set (on staging, use `scripts/staging/operator.sh` instead; `staging-deploy.md`, step 7):
 
    ```bash
    pnpm platform:staff grant person@example.com --by "Your Name"

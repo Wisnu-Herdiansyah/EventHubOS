@@ -24,6 +24,7 @@ const ROOT = join(import.meta.dirname, '../../..');
 const SCRIPTS = join(ROOT, 'scripts/staging');
 const ADMIN_PASSWORD = `p@ss/w:rd %x?#&=+ ${'m'.repeat(12)}`;
 const RESEND_KEY = `marker-${'r'.repeat(32)}`;
+const WEBHOOK_SECRET = `whsec_${'w'.repeat(32)}`;
 const SEP = '\u001f';
 
 const FAKE_GCLOUD = `#!/usr/bin/env bash
@@ -56,8 +57,13 @@ const calls = () =>
 const secret = (name: string) => readFileSync(join(dir, 'secrets', name), 'utf8');
 const secretNames = () => readdirSync(join(dir, 'secrets')).sort();
 
-function run(script: string, env: Record<string, string> = {}, input = ''): Run {
-  const result = spawnSync('bash', [join(SCRIPTS, script)], {
+function run(
+  script: string,
+  env: Record<string, string> = {},
+  input = '',
+  args: string[] = [],
+): Run {
+  const result = spawnSync('bash', [join(SCRIPTS, script), ...args], {
     cwd: ROOT,
     input,
     encoding: 'utf8',
@@ -235,7 +241,18 @@ describe('staging deployment scripts (ADR-0059)', () => {
     expect(result.status, result.output).toBe(0);
     expect(result.output).toContain('https://eventhub-api-abc123-as.a.run.app');
 
+    // Without the webhook secret the API still starts, and the script says what is missing.
+    expect(result.output).toContain('05-email-webhook.sh');
+    // The worker first, so that it knows every kind of event the API can write.
+    const order = calls()
+      .filter((c) => c[3] === 'run' && c.includes('deploy') && c[4] !== 'jobs')
+      .map((c) => c[4]);
+    expect(order).toEqual(['worker-pools', 'deploy']);
+
     const api = deploy('run', 'deploy', 'eventhub-api');
+    // Ticket sales stay off in staging (ADR-0090).
+    expect(settings(api).env.PAYMENT_GATEWAY).toBeUndefined();
+    expect(settings(api).env.PUBLIC_SITE_URL).toBe('https://{handle}.events.example.com');
     const apiConfig = loadApiConfig(settings(api).env);
     expect(apiConfig.environment).toBe('staging');
     expect(apiConfig.visitorAddressKey).toBe(generated['visitor-address-key']);
@@ -261,6 +278,57 @@ describe('staging deployment scripts (ADR-0059)', () => {
     for (const [name, value] of Object.entries(generated)) {
       expect(everywhere.includes(value), `${name} leaked`).toBe(false);
     }
+  });
+
+  it('05-email-webhook stores the signing secret unseen, and the API gets it next time', () => {
+    for (const bad of ['', RESEND_KEY]) {
+      const refused = run('05-email-webhook.sh', {}, `${bad}\n`);
+      expect(refused.status).not.toBe(0);
+      if (bad) expect(refused.output).not.toContain(bad);
+    }
+    expect(secretNames()).not.toContain('resend-webhook-secret');
+
+    const result = run('05-email-webhook.sh', {}, `${WEBHOOK_SECRET}\n`);
+    expect(result.status, result.output).toBe(0);
+    expect(secret('resend-webhook-secret')).toBe(WEBHOOK_SECRET);
+    const again = run('04-services.sh', SERVICE_ENV);
+    expect(again.status, again.output).toBe(0);
+    expect(again.output).not.toContain('05-email-webhook.sh');
+    const env = settings(deploy('run', 'deploy', 'eventhub-api')).env;
+    expect(env.RESEND_WEBHOOK_SECRET).toBe(WEBHOOK_SECRET);
+    expect(() => loadApiConfig(env)).not.toThrow();
+    const everywhere = `${result.output}${again.output}${readFileSync(join(dir, 'calls.log'), 'utf8')}`;
+    expect(everywhere).not.toContain(WEBHOOK_SECRET);
+  });
+
+  it('operator.sh runs the legal and staff commands as a job, with each argument whole', () => {
+    const args = ['terms', '2027-01-15', 'https://example.com/terms?a=1,2', '--by', 'Ayu, Ops'];
+    const result = run('operator.sh', {}, '', ['legal', ...args]);
+    expect(result.status, result.output).toBe(0);
+    const job = deploy('run', 'jobs', 'deploy', 'eventhub-operator');
+    // Started by accident, the stored job does nothing.
+    expect(job).toContain('--args=apps/api/src/cli/legal-publish.ts');
+    expect(loadMigratorConfig(settings(job).env).environment).toBe('staging');
+    expect(settings(job).secrets).toEqual(['database-migrator-url']);
+    const passed = () =>
+      deploy('run', 'jobs', 'execute', 'eventhub-operator')
+        .find((a) => a.startsWith('--args=^|^'))!
+        .slice('--args=^|^'.length)
+        .split('|');
+    expect(passed()).toEqual(['apps/api/src/cli/legal-publish.ts', ...args]);
+
+    const staff = ['grant', 'person@example.com', '--by', 'Ayu'];
+    expect(run('operator.sh', {}, '', ['staff', ...staff]).status).toBe(0);
+    expect(passed()).toEqual(['apps/api/src/cli/platform-staff.ts', ...staff]);
+    for (const cli of ['legal-publish.ts', 'platform-staff.ts']) {
+      expect(existsSync(join(ROOT, 'apps/api/src/cli', cli)), cli).toBe(true);
+    }
+
+    const before = calls().length;
+    for (const bad of [[], ['legal'], ['shell', 'x'], ['staff', 'grant', 'a|b']]) {
+      expect(run('operator.sh', {}, '', bad).status, bad.join(' ')).not.toBe(0);
+    }
+    expect(calls()).toHaveLength(before);
   });
 
   it('each service account may read exactly the secrets it is given', () => {
