@@ -3033,6 +3033,12 @@ export interface components {
             createdAt: string;
             paidAt: string | null;
             refund: components["schemas"]["TicketOrderRefund"] | null;
+            secondPayments: {
+                amountRupiah: number;
+                /** Format: date-time */
+                receivedAt: string;
+                handled: boolean;
+            }[];
         };
         TicketOrderList: {
             data: components["schemas"]["TicketOrder"][];

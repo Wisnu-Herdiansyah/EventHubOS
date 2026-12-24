@@ -363,6 +363,29 @@ export default async function TicketsPage({
                           Paid after the hold ended: check the count.
                         </span>
                       ) : null}
+                      {o.secondPayments.length > 0 ? (
+                        <Badge
+                          tone={o.secondPayments.every((p) => p.handled) ? 'neutral' : 'warning'}
+                        >
+                          {o.secondPayments.length === 1
+                            ? 'Paid twice'
+                            : `Paid ${o.secondPayments.length + 1} times`}
+                        </Badge>
+                      ) : null}
+                      {o.secondPayments.map((p, i) => (
+                        <span key={i} className="text-secondary text-sm">
+                          Another {rupiah(p.amountRupiah)} arrived{' '}
+                          {formatInZone(p.receivedAt, evt.timezone)}.{' '}
+                          {p.handled
+                            ? 'EventHub has dealt with it.'
+                            : 'EventHub is looking into it.'}
+                        </span>
+                      ))}
+                      {o.secondPayments.some((p) => !p.handled) ? (
+                        <span className="text-secondary text-sm">
+                          Do not repay the buyer or refund the order because of it.
+                        </span>
+                      ) : null}
                     </span>
                   ),
                 },
