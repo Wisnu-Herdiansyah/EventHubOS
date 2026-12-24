@@ -32,7 +32,7 @@ payment looked like a repeated report of the first, so EventHub ignored it and n
 - Xendit's documentation does not say whether a session can be paid twice, or how that is reported.
   It also sends `payment.capture` for each payment, which the adapter ignores. If a second payment
   comes only that way, no alert is raised. To verify in test mode (ADR-0090) before staging.
-- The organizer is not told by EventHub. The buyer is (ADR-0094).
+- The buyer is told by email (ADR-0094); the organizer sees it on the order (ADR-0095).
 - The money is returned at the provider, by hand.
 
 ## Tests

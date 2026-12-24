@@ -485,6 +485,70 @@ describe('payment alerts', () => {
     expect(mailsAbout(o.reference)).toHaveLength(1);
   });
 
+  it('shows the organizer their order’s second payments, without what is internal (ADR-0095)', async () => {
+    const o = await newOrder();
+    const orders = async (e: E, as = e.owner) => {
+      const res = await call({ method: 'GET', url: `${e.base}/orders`, headers: auth(as) });
+      return { status: res.statusCode, body: res.body, data: res.json<{ data: unknown[] }>().data };
+    };
+    await o.paid({ payment_id: 'pay_1' });
+    await o.paid({ payment_id: 'pay_1' });
+    expect((await orders(o.e)).data).toMatchObject([{ status: 'paid', secondPayments: [] }]);
+
+    const [b, c] = [`pay_${randomUUID()}`, `pay_${randomUUID()}`];
+    await o.paid({ payment_id: b });
+    await o.paid({ payment_id: c, amount: 175_000 });
+    const first = (await alertsFor(o.reference)).find((a) => a.providerPaymentId === b)!;
+    expect((await resolve(first.id, 'Returned it at the provider.')).statusCode).toBe(200);
+    // An alert of another kind is not a second payment.
+    await deliver({ type: 'paid', reference: o.reference, checkout_id: 'chk_x', amount: 1_000 });
+    expect((await alertsFor(o.reference)).map((a) => a.kind).sort()).toEqual([
+      'checkout_mismatch',
+      'second_payment',
+    ]);
+    // The event's other order has none of its own.
+    const vip = await addType(o.e, 'VIP', 300_000, 5);
+    const neighbour = await order(o.e, [{ ticketTypeId: vip.id, quantity: 1 }]);
+    const seen = await orders(o.e);
+    const secondOf = (reference: string) =>
+      (seen.data as Array<{ reference: string; secondPayments: unknown }>).find(
+        (x) => x.reference === reference,
+      )!.secondPayments;
+    expect(secondOf(neighbour.reference)).toEqual([]);
+    const time = expect.stringMatching(/^\d{4}-\d\d-\d\dT[\d:.]+Z$/) as string;
+    // Exactly these fields: no note, no staff name, no payment ID.
+    expect(secondOf(o.reference)).toEqual([
+      { amountRupiah: 200_000, receivedAt: time, handled: true },
+      { amountRupiah: 175_000, receivedAt: time, handled: false },
+    ]);
+    expect(seen.body).not.toContain(b);
+    expect(seen.body).not.toContain('Returned it');
+
+    // Another organization: neither through the API nor through the function.
+    const other = await event();
+    expect((await orders(o.e, other.owner)).status).toBe(404);
+    const read = async (orgId: string | null) => {
+      const client = await pools.app.connect();
+      try {
+        await client.query('BEGIN');
+        if (orgId) {
+          await client.query("SELECT set_config('app.organization_id', $1, true)", [orgId]);
+        }
+        const { rows } = await client.query<{ p: unknown[] }>(
+          'SELECT eventhub.order_second_payments($1) AS p',
+          [o.orderId],
+        );
+        return rows[0]!.p.length;
+      } finally {
+        await client.query('ROLLBACK');
+        client.release();
+      }
+    };
+    expect(await read(o.e.orgId)).toBe(2);
+    expect(await read(other.orgId)).toBe(0);
+    expect(await read(null)).toBe(0);
+  });
+
   it('raises a second payment while a wrong amount waits, and never without both IDs (ADR-0093)', async () => {
     const wrong = await newOrder();
     await wrong.paid({ amount: 150_000, payment_id: 'pay_wrong' });

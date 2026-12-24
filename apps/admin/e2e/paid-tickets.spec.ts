@@ -305,6 +305,15 @@ test('a buyer names a guest, who gets their own ticket and is on the door list (
   const twice = await mailMessage(email, 'second_payment');
   expect(twice.text).toContain('another payment of Rp 300.000');
   expect(twice.text).toContain('Please do not pay again.');
+  // The organizer sees it on the order, and what not to do about it (ADR-0095).
+  await signIn(page, t.owner.email);
+  await page.goto(`/orgs/${t.orgId}/events/${t.eventId}/tickets`);
+  const twiceRow = page.getByRole('table', { name: 'Orders' });
+  await expect(twiceRow).toContainText('Paid twice');
+  await expect(twiceRow).toContainText('Another Rp 300.000 arrived');
+  await expect(twiceRow).toContainText('EventHub is looking into it.');
+  await expect(twiceRow).toContainText('Do not repay the buyer or refund the order');
+  await expectAccessible(page);
 
   // The buyer's email leads to the order page.
   const link = /https?:\/\/\S+\/orders\/ord-[0-9a-f]{32}/.exec(
@@ -338,7 +347,6 @@ test('a buyer names a guest, who gets their own ticket and is on the door list (
   const ticket = /https?:\/\/\S+\/ticket#id=[0-9a-f-]{36}/.exec(
     (await mailMessage(guest, 'guest_ticket')).text,
   )?.[0];
-  await signIn(page, t.owner.email);
   await page.goto(`/orgs/${t.orgId}/events/${t.eventId}/registrations`);
   await expect(page.getByRole('table', { name: 'Attendees' })).toContainText('Budi Santoso');
   await page.goto(`/orgs/${t.orgId}/events/${t.eventId}/check-in`);

@@ -211,6 +211,17 @@ const orderSchema = z
     paidAt: z.string().nullable(),
     /** The latest refund asked for, if any (ADR-0083). */
     refund: refundSchema.nullable(),
+    /**
+     * Payments received after the order was already paid (ADR-0093), oldest first. EventHub staff
+     * deal with them; handled does not say that the money was returned.
+     */
+    secondPayments: z.array(
+      z.object({
+        amountRupiah: z.number().int(),
+        receivedAt: z.iso.datetime(),
+        handled: z.boolean(),
+      }),
+    ),
   })
   .meta({ id: 'TicketOrder' });
 
@@ -1278,6 +1289,11 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
               paid_at: Date | null;
               created_us: string;
               refund: RefundDto | null;
+              second_payments: Array<{
+                amountRupiah: number;
+                receivedAt: string;
+                handled: boolean;
+              }>;
               lines: Array<{
                 ticketTypeId: string;
                 name: string;
@@ -1285,7 +1301,7 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
                 unitPriceRupiah: number;
               }>;
             }>(
-              `SELECT * FROM (
+              `SELECT x.*, eventhub.order_second_payments(x.id) AS second_payments FROM (
                SELECT o.id, o.reference, o.buyer_name, o.buyer_email,
                       CASE WHEN o.refunded_at IS NOT NULL THEN 'refunded'
                            WHEN EXISTS (SELECT 1 FROM eventhub.ticket_refund p
@@ -1338,6 +1354,7 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
                   createdAt: r.created_at.toISOString(),
                   paidAt: r.paid_at?.toISOString() ?? null,
                   refund: r.refund,
+                  secondPayments: r.second_payments,
                 })),
                 nextCursor:
                   found.length > query.limit && last

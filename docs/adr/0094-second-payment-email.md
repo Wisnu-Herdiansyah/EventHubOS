@@ -26,7 +26,7 @@ think the first payment failed, pay a third time, or worry about their money.
 ## Limits
 
 - The buyer is not emailed when staff have returned the money or marked the alert as handled.
-- The organizer is not told. A buyer who contacts them gives the reference; EventHub staff know more.
+- The organizer is not emailed. They see it on the order (ADR-0095).
 - Only sent when the alert is raised, so ADR-0093's limits apply here too.
 
 ## Tests
