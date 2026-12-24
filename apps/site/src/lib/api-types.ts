@@ -1690,7 +1690,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Mark a payment alert as dealt with, saying what was done. Changes no order and moves no money. 409 when it already is. Staff only; audited. */
+        /** Mark a payment alert as dealt with, saying what was done. Changes no order and moves no money. A second payment also needs moneyReturned: when true, the buyer is emailed that it went back (ADR-0098). 409 when it already is. Staff only; audited. */
         post: operations["resolvePaymentAlert"];
         delete?: never;
         options?: never;
@@ -2564,6 +2564,7 @@ export interface components {
             resolvedAt: string | null;
             resolvedBy: string | null;
             note: string | null;
+            moneyReturned: boolean | null;
         };
         PaymentAlertList: {
             data: components["schemas"]["PaymentAlert"][];
@@ -2835,6 +2836,7 @@ export interface components {
         };
         ResolvePaymentAlertRequest: {
             note: string;
+            moneyReturned?: boolean;
         };
         ResolvePaymentAlertResult: {
             /** @constant */
@@ -3038,6 +3040,7 @@ export interface components {
                 /** Format: date-time */
                 receivedAt: string;
                 handled: boolean;
+                returned: boolean | null;
             }[];
         };
         TicketOrderList: {

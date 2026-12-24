@@ -67,6 +67,8 @@ export async function resolvePaymentAlertAction(
   _prev: FormState,
   form: FormData,
 ): Promise<FormState> {
+  const note = formText(form, 'note');
+  const returned = formText(form, 'moneyReturned');
   try {
     const client = await api();
     unwrap(
@@ -75,11 +77,11 @@ export async function resolvePaymentAlertAction(
           path: { alertId: formText(form, 'alertId') },
           header: { 'Idempotency-Key': formText(form, 'idempotencyKey') },
         },
-        body: { note: formText(form, 'note') },
+        body: { note, ...(returned ? { moneyReturned: returned === 'yes' } : {}) },
       }),
     );
   } catch (error) {
-    return errorToFormState(error);
+    return { ...errorToFormState(error), values: { note, moneyReturned: returned } };
   }
   revalidatePath('/platform');
   return { ok: true, message: 'Marked as handled.' };

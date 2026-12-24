@@ -145,7 +145,16 @@ export default async function PlatformPage({
                         key: 'handled',
                         header: 'Handled',
                         cell: (a) =>
-                          a.resolvedBy ? `${a.note} (${a.resolvedBy})` : 'Settled by itself',
+                          a.resolvedBy ? (
+                            <>
+                              {a.moneyReturned === null ? null : (
+                                <div>{a.moneyReturned ? 'Returned.' : 'Not returned.'}</div>
+                              )}
+                              {`${a.note} (${a.resolvedBy})`}
+                            </>
+                          ) : (
+                            'Settled by itself'
+                          ),
                       }
                     : {
                         key: 'handled',
@@ -154,6 +163,7 @@ export default async function PlatformPage({
                           <ResolvePaymentAlertDialog
                             alertId={a.id}
                             reference={a.reference}
+                            secondPayment={a.kind === 'second_payment'}
                             idempotencyKey={newIdempotencyKey()}
                           />
                         ),

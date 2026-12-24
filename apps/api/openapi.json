@@ -15439,7 +15439,7 @@
     "/v1/platform/payment-alerts/{alertId}/resolve": {
       "post": {
         "operationId": "resolvePaymentAlert",
-        "summary": "Mark a payment alert as dealt with, saying what was done. Changes no order and moves no money. 409 when it already is. Staff only; audited.",
+        "summary": "Mark a payment alert as dealt with, saying what was done. Changes no order and moves no money. A second payment also needs moneyReturned: when true, the buyer is emailed that it went back (ADR-0098). 409 when it already is. Staff only; audited.",
         "tags": [
           "platform"
         ],
@@ -19847,6 +19847,12 @@
               "string",
               "null"
             ]
+          },
+          "moneyReturned": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         },
         "required": [
@@ -19862,7 +19868,8 @@
           "raisedAt",
           "resolvedAt",
           "resolvedBy",
-          "note"
+          "note",
+          "moneyReturned"
         ],
         "additionalProperties": false
       },
@@ -21222,6 +21229,9 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 500
+          },
+          "moneyReturned": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -22203,12 +22213,19 @@
                 },
                 "handled": {
                   "type": "boolean"
+                },
+                "returned": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
                 }
               },
               "required": [
                 "amountRupiah",
                 "receivedAt",
-                "handled"
+                "handled",
+                "returned"
               ],
               "additionalProperties": false
             }

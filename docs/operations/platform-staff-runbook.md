@@ -62,6 +62,8 @@ organization), with the operator's name in `metadata.operator`.
    organizer.
 2. Sort the money out there, or ask the organizer to refund the order from its Tickets page.
 3. Choose **Mark as handled** and write what was done. Leave out buyers' names and addresses.
+   For **Order paid twice**, also say whether the payment was returned. Choose **Yes** only once the
+   provider shows the refund: the buyer is emailed at once, and this cannot be undone (ADR-0098).
 
 Marking an alert as handled moves no money. Wrong amounts and unanswered refunds close themselves
 once the refund goes through. Every current staff member with two-step verification is emailed
