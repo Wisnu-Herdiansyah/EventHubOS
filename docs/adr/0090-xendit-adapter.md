@@ -44,7 +44,7 @@ against Xendit itself.
   exceeded" or "in progress" may mean the money has moved, so the refund stays open, can be asked for
   again under the same reference, and raises an alert after a day.
 - **Not every payment can be refunded.** Bank virtual accounts, Alfamart, Indomaret and AstraPay
-  cannot; QRIS and DANA allow 30 days, OVO 14. Those refunds are refused and shown as failed.
+  cannot; QRIS and DANA allow 30 days, OVO 14. Those orders are marked "Repay directly" (ADR-0091).
 
 The buyer's name and address are not sent to Xendit; a one-time session does not require them.
 

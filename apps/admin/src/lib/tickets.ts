@@ -58,10 +58,14 @@ export const ORDER_STATUS_TONES: Record<
   refunded: 'neutral',
 };
 
-export type RefundFailure = 'insufficient_balance' | 'refused' | 'provider_failed';
+export type RefundFailure =
+  'insufficient_balance' | 'refused' | 'provider_failed' | 'not_refundable';
 
 /** Why a refund did not go through (ADR-0083), and that the buyer keeps their tickets. */
 export function refundFailureText(reason: RefundFailure | null): string {
+  if (reason === 'not_refundable') {
+    return 'This payment cannot be refunded through the payment provider: the way the buyer paid does not allow it, or the time limit has passed. No money was sent back. Repay the buyer directly, for example by bank transfer. EventHub does not track that: the order stays paid and its tickets still work.';
+  }
   const why =
     reason === 'insufficient_balance'
       ? 'your account with the payment provider does not have enough balance'
@@ -77,7 +81,11 @@ const orderCount = (n: number) => (n === 1 ? '1 order' : `${n} orders`);
 export function eventRefundResult(run: {
   remaining: number;
   stopped: 'insufficient_balance' | 'payment_provider_unavailable' | null;
-  refunds: { toRefund: { orders: number }; failed: number };
+  refunds: {
+    toRefund: { orders: number };
+    failed: number;
+    repayDirectly: { orders: number };
+  };
 }): { tone: 'success' | 'warning'; message: string } {
   const left = orderCount(run.refunds.toRefund.orders);
   if (run.stopped === 'insufficient_balance') {
@@ -95,10 +103,13 @@ export function eventRefundResult(run: {
   if (run.remaining > 0) {
     return { tone: 'warning', message: `Stopped early. Still to refund: ${left}.` };
   }
-  if (run.refunds.failed > 0) {
+  const repay = run.refunds.repayDirectly.orders;
+  if (run.refunds.failed > 0 || repay > 0) {
+    const stuck = orderCount(run.refunds.failed + repay);
+    const direct = repay > 0 ? ` Repay ${orderCount(repay)} directly.` : '';
     return {
       tone: 'warning',
-      message: `${orderCount(run.refunds.failed)} could not be refunded. The Orders table says why. The rest were sent to the payment provider.`,
+      message: `${stuck} could not be refunded. The Orders table says why.${direct} The rest were sent to the payment provider.`,
     };
   }
   return {

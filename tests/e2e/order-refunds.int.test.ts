@@ -700,6 +700,7 @@ describe('order refunds', () => {
         underWay: 0,
         refunded: 0,
         failed: 0,
+        repayDirectly: { orders: 0, amountRupiah: 0 },
         elsewhere: 0,
       });
 
@@ -781,6 +782,51 @@ describe('order refunds', () => {
       await run(e, first.runStartedAt);
       expect(gateway.refunds.length).toBe(calls);
       expect((await run(e)).refunds).toMatchObject({ toRefund: { orders: 0 }, underWay: 3 });
+    });
+
+    it('sets aside what the provider can never refund, and does not ask again (ADR-0091)', async () => {
+      const { e, references } = await cancelledWith(3);
+      await cancel(e);
+      gateway.failNext = new RefundRefused('not_refundable');
+      expect(await run(e)).toMatchObject({
+        remaining: 0,
+        stopped: null,
+        refunds: {
+          toRefund: { orders: 0, amountRupiah: 0 },
+          underWay: 2,
+          failed: 0,
+          repayDirectly: { orders: 1, amountRupiah: 100_000 },
+        },
+      });
+      const calls = gateway.refunds.length;
+      expect(await run(e)).toMatchObject({
+        remaining: 0,
+        refunds: { repayDirectly: { orders: 1 } },
+      });
+      expect(gateway.refunds.length).toBe(calls);
+      // An ordinary refusal is still to refund, not to repay.
+      const other = await cancelledWith(1);
+      await cancel(other.e);
+      gateway.failNext = new RefundRefused('refused');
+      expect((await run(other.e)).refunds).toMatchObject({
+        toRefund: { orders: 1 },
+        failed: 1,
+        repayDirectly: { orders: 0, amountRupiah: 0 },
+      });
+      // The order stays paid, says why, and its ticket is not on hold.
+      const orders = await Promise.all(references.map((r) => orderOf(e, r)));
+      const stuck = orders.filter((o) => o.status === 'paid');
+      expect(stuck).toHaveLength(1);
+      expect(stuck[0]!.refund).toMatchObject({
+        status: 'failed',
+        failureReason: 'not_refundable',
+      });
+      const [ticket] = await ticketsOf(stuck[0]!.reference);
+      const { rows } = await pools.migrator.query<{ voided_at: Date | null }>(
+        'SELECT voided_at FROM eventhub.admission_ticket WHERE id = $1',
+        [ticket!.id],
+      );
+      expect(rows[0]!.voided_at).toBeNull();
     });
 
     it('is for Owners and billing admins of that organization, when refunds are on', async () => {

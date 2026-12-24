@@ -141,7 +141,10 @@ const refundSchema = z
     platformFeeReturnedRupiah: z.number().int(),
     /** False while the provider has not taken the request: asking again sends it. */
     sent: z.boolean(),
-    failureReason: z.enum(['insufficient_balance', 'refused', 'provider_failed']).nullable(),
+    /** not_refundable: never through the provider; the organizer repays the buyer (ADR-0091). */
+    failureReason: z
+      .enum(['insufficient_balance', 'refused', 'provider_failed', 'not_refundable'])
+      .nullable(),
     requestedAt: z.string(),
   })
   .meta({ id: 'TicketOrderRefund' });
@@ -158,6 +161,8 @@ const eventRefundsSchema = z
     refunded: z.number().int(),
     /** Of toRefund: the last refund did not go through. */
     failed: z.number().int(),
+    /** The provider can never refund these: the organizer repays the buyers (ADR-0091). */
+    repayDirectly: z.object({ orders: z.number().int(), amountRupiah: z.number().int() }),
     /** Paid through another payment provider: refunded there, not here. */
     elsewhere: z.number().int(),
   })
@@ -507,14 +512,18 @@ async function sendRefund(
 /** Paid orders of event $2 with their latest refund, `f`. */
 const PAID_ORDERS = `
   FROM eventhub.ticket_order o
-  LEFT JOIN LATERAL (SELECT f.status, f.provider_refund_id, f.requested_at
+  LEFT JOIN LATERAL (SELECT f.status, f.failure_reason, f.provider_refund_id,
+                            f.requested_at
                        FROM eventhub.ticket_refund f
                       WHERE f.order_id = o.id AND f.organization_id = o.organization_id
                       ORDER BY f.requested_at DESC, f.id LIMIT 1) f ON true
  WHERE o.organization_id = $1 AND o.event_id = $2 AND o.status IN ('paid', 'needs_review')`;
+/** The provider can never refund it (ADR-0091): asking again is no use. */
+const REPAY_DIRECTLY = `(o.refunded_at IS NULL AND o.provider = $3 AND f.status = 'failed'
+  AND f.failure_reason = 'not_refundable')`;
 /** Needs a refund now: never asked for, failed, or never taken by the provider. */
 const NEEDS_REFUND = `(o.refunded_at IS NULL AND o.provider = $3
-  AND (f.status IS NULL OR f.status = 'failed'
+  AND (f.status IS NULL OR (f.status = 'failed' AND f.failure_reason <> 'not_refundable')
        OR (f.status = 'pending' AND f.provider_refund_id IS NULL)))`;
 const UNREFUNDED_ORDERS = `${PAID_ORDERS} AND ${NEEDS_REFUND}`;
 /** Leaves out what already failed since the run started, $4, so a run always ends. */
@@ -537,6 +546,8 @@ async function eventRefunds(
     under_way: number;
     refunded: number;
     failed: number;
+    repay: number;
+    repay_amount: string;
     elsewhere: number;
   }>(
     `SELECT count(*) FILTER (WHERE ${NEEDS_REFUND})::int AS orders,
@@ -545,6 +556,9 @@ async function eventRefunds(
               AS under_way,
             count(*) FILTER (WHERE o.refunded_at IS NOT NULL)::int AS refunded,
             count(*) FILTER (WHERE f.status = 'failed' AND ${NEEDS_REFUND})::int AS failed,
+            count(*) FILTER (WHERE ${REPAY_DIRECTLY})::int AS repay,
+            coalesce(sum(o.paid_amount_rupiah) FILTER (WHERE ${REPAY_DIRECTLY}), 0)
+              AS repay_amount,
             count(*) FILTER (WHERE o.refunded_at IS NULL AND o.provider IS DISTINCT FROM $3)::int
               AS elsewhere
      ${PAID_ORDERS}`,
@@ -556,6 +570,7 @@ async function eventRefunds(
     underWay: r.under_way,
     refunded: r.refunded,
     failed: r.failed,
+    repayDirectly: { orders: r.repay, amountRupiah: Number(r.repay_amount) },
     elsewhere: r.elsewhere,
   };
 }

@@ -375,6 +375,64 @@ test('a buyer’s details leave an order after five years, the amount stays (ADR
   await expect(page.getByText('Ticket orders are separate', { exact: false })).toBeVisible();
 });
 
+test('an order the provider can never refund says to repay the buyer directly (ADR-0091)', async ({
+  page,
+}) => {
+  const t = await publishedEvent('repay-directly');
+  const org = `/v1/organizations/${t.orgId}`;
+  await apiCall('POST', `${org}/payments/seller-account`, {}, t.owner.token);
+  // The in-memory gateway refuses to refund exactly this amount.
+  const type = await apiCall<{ id: string }>(
+    'POST',
+    `${org}/events/${t.eventId}/ticket-types`,
+    { name: 'Regular', priceRupiah: 13_000, quantity: 5 },
+    t.owner.token,
+  );
+  for (const name of ['Ayu Lestari', 'Budi Santoso']) {
+    const o = await apiCall<{ reference: string; paymentUrl: string }>(
+      'POST',
+      `/v1/public/sites/${t.handle}/events/${t.slug}/orders`,
+      {
+        checkoutKey: randomUUID(),
+        name,
+        email: uniqueEmail('repay'),
+        privacyConsent: true,
+        lines: [{ ticketTypeId: type.id, quantity: 1 }],
+      },
+      t.owner.token,
+    );
+    await providerReports('paid', o.reference, o.paymentUrl.split('/').pop() ?? '', 13_000);
+  }
+
+  await signIn(page, t.owner.email);
+  await page.goto(`/orgs/${t.orgId}/events/${t.eventId}/tickets`);
+  const orders = page.getByRole('table', { name: 'Orders' });
+  await orders.getByRole('button', { name: 'Refund Ayu Lestari’s order' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Refund Rp 13.000' }).click();
+  await expect(page.getByText('The payment provider cannot refund that order')).toBeVisible();
+  const row = orders.getByRole('row').filter({ hasText: 'Ayu Lestari' });
+  await expect(row).toContainText('Repay directly');
+  await expect(row).toContainText('its tickets still work');
+  await expect(row.getByRole('button', { name: /^Refund/ })).toHaveCount(0);
+  await expectAccessible(page);
+
+  // A cancelled event: the run asks for the other one, then neither is left to refund.
+  await page.goto(`/orgs/${t.orgId}/events/${t.eventId}`);
+  await page.getByRole('button', { name: 'Cancel event' }).click();
+  const cancel = page.getByRole('dialog', { name: 'Cancel this event?' });
+  await cancel.getByLabel('Reason').fill('The venue flooded. We are sorry.');
+  await cancel.getByRole('button', { name: 'Cancel event' }).click();
+  await page.getByRole('link', { name: 'Refund paid orders' }).click();
+  const card = page.getByRole('region', { name: 'Refund everyone' });
+  await expect(card).toContainText('1 (Rp 13.000): the payment provider cannot refund these');
+  await card.getByRole('button', { name: 'Refund 1 order' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Refund Rp 13.000' }).click();
+  await expect(card.getByRole('status')).toContainText('Repay 2 orders directly.');
+  await expect(card).toContainText('2 (Rp 26.000)');
+  await expect(card.getByRole('button')).toHaveCount(0);
+  await expectAccessible(page);
+});
+
 test('a billing admin finds an order and refunds it, without the attendee list (ADR-0087)', async ({
   page,
 }) => {

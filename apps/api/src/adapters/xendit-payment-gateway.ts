@@ -11,6 +11,7 @@ import {
   type PaymentGateway,
   type Refund,
   type RefundEvent,
+  type RefundRefusal,
   type RefundRequest,
   type SellerAccount,
   type SellerAccountRequest,
@@ -25,11 +26,13 @@ const SESSION_ID = /^ps-[0-9a-zA-Z]{24}$/;
 const MAX_CACHED_RULES = 500;
 
 /** Xendit's answers that mean it will not make this refund, so no money moves. */
-const REFUND_REFUSALS = new Set([
-  'REFUND_NOT_SUPPORTED',
-  'PARTIAL_REFUND_NOT_SUPPORTED',
-  'INELIGIBLE_TRANSACTION',
-  'INELIGIBLE_TRANSACTION_STATUS',
+const REFUND_REFUSALS: ReadonlyMap<string, RefundRefusal> = new Map([
+  ['INSUFFICIENT_BALANCE', 'insufficient_balance'],
+  // The payment method has no refunds, or this payment is not eligible: asking again is no use.
+  ['REFUND_NOT_SUPPORTED', 'not_refundable'],
+  ['INELIGIBLE_TRANSACTION', 'not_refundable'],
+  ['PARTIAL_REFUND_NOT_SUPPORTED', 'refused'],
+  ['INELIGIBLE_TRANSACTION_STATUS', 'refused'],
 ]);
 
 /** Xendit answered with an error, or did not answer usefully. Carries its code, never a body. */
@@ -180,8 +183,8 @@ export class XenditPaymentGateway implements PaymentGateway {
       });
     } catch (error) {
       if (!(error instanceof XenditError)) throw error;
-      if (error.code === 'INSUFFICIENT_BALANCE') throw new RefundRefused('insufficient_balance');
-      if (REFUND_REFUSALS.has(error.code)) throw new RefundRefused('refused');
+      const refusal = REFUND_REFUSALS.get(error.code);
+      if (refusal) throw new RefundRefused(refusal);
       if (error.code === 'DUPLICATE_ERROR') {
         // Another request with this reference got there first.
         const first = await this.#findRefund(request, paymentId);
@@ -314,7 +317,7 @@ export class XenditPaymentGateway implements PaymentGateway {
       { headers: this.#paymentsHeaders(request) },
     ).catch((error: unknown) => {
       if (error instanceof XenditError && error.code === 'REFUND_NOT_SUPPORTED') {
-        throw new RefundRefused('refused');
+        throw new RefundRefused('not_refundable');
       }
       throw error;
     });

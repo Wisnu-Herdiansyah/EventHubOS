@@ -173,6 +173,10 @@ export async function refundOrderAction(_prev: FormState, form: FormData): Promi
     // The same key next time: if the provider did not answer, that asks about the same refund.
     return errorToFormState(error);
   }
+  if (refund.failureReason === 'not_refundable') {
+    // The order's button goes, and its dialog with it, so the page says what happened.
+    redirect(`${ticketsPage(at.organizationId, at.eventId, 'repay')}&order=${orderId}`);
+  }
   if (refund.status === 'failed') {
     // Refreshing gives the form a new key, so trying again is a new refund.
     revalidatePath(`/orgs/${at.organizationId}/events/${at.eventId}/tickets`);
