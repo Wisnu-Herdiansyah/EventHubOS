@@ -197,6 +197,9 @@ export async function expectAccessible(page: Page): Promise<void> {
 
 /** The axe scan alone, for pages with their own titles (public event sites). */
 export async function axeScan(page: Page): Promise<void> {
+  // The title is streamed here too, also after a form is sent: wait for it. A page that never gets
+  // one still fails.
+  await expect(page).toHaveTitle(/\S/);
   // Let opening transitions (dialogs, drawers) finish: mid-fade colours are not the real ones.
   await page.waitForFunction(() =>
     document

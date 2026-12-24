@@ -23,6 +23,7 @@ export const XENDIT_TIMEOUT_MS = 10_000;
 const TEST_KEY = /^xnd_development_\S+$/;
 const PAYMENTS_API_VERSION = '2024-11-11';
 const SESSION_ID = /^ps-[0-9a-zA-Z]{24}$/;
+const PAYMENT_ID = /^\w[\w-]{0,127}$/;
 const MAX_CACHED_RULES = 500;
 
 /** Xendit's answers that mean it will not make this refund, so no money moves. */
@@ -223,11 +224,16 @@ export class XenditPaymentGateway implements PaymentGateway {
         if (!id || data.status !== (paid ? 'COMPLETED' : 'EXPIRED')) {
           throw new WebhookRejected('malformed');
         }
+        // An ID we could not store is left out: the order is still paid (ADR-0093).
+        const payment = paid ? text(data.payment_id) : null;
+        const providerPaymentId = payment && PAYMENT_ID.test(payment) ? payment : null;
         return {
           ...this.#common(p, data),
-          eventId: `${p.event}:${id}`,
+          // Two payments of one session are two events.
+          eventId: [p.event, id, providerPaymentId].filter(Boolean).join(':'),
           outcome: paid ? 'paid' : 'expired',
           providerCheckoutId: id,
+          providerPaymentId,
         };
       }
       case 'refund.succeeded':
@@ -290,8 +296,9 @@ export class XenditPaymentGateway implements PaymentGateway {
     return id;
   }
 
-  /** Refunds name the payment, which only the session knows. */
+  /** Refunds name the payment. Without ours, ask the session, which knows one of them. */
   async #paymentOf(request: RefundRequest): Promise<string> {
+    if (request.providerPaymentId) return request.providerPaymentId;
     if (!SESSION_ID.test(request.providerCheckoutId)) throw new RefundRefused('refused');
     let session: unknown;
     try {

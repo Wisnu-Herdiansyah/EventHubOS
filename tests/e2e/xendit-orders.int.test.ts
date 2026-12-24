@@ -144,11 +144,26 @@ describe('orders on Xendit (simulated)', () => {
               (SELECT count(*)::int FROM eventhub.admission_ticket t WHERE t.order_id = o.id) AS tickets,
               (SELECT count(*)::int FROM eventhub.payment_event p 
                 WHERE p.provider = 'xendit'
-                  AND p.event_id = 'payment_session.completed:' || o.provider_checkout_id) AS events
+                  AND p.event_id LIKE 'payment_session.completed:' || o.provider_checkout_id || '%') AS events
          FROM eventhub.ticket_order o WHERE o.reference = $1`,
       [reference],
     );
     expect(rows[0]).toMatchObject({ tickets: 2, events: 1 });
+
+    // Paid again (ADR-0093): staff hear about that payment, and the refund returns the first.
+    const firstPayment = (JSON.parse(paid.body) as { data: Row }).data.payment_id;
+    const second = xendit.webhookFor(reference, 'paid', new Date());
+    for (let i = 0; i < 2; i++) expect((await deliver(second)).statusCode).toBe(204);
+    const alerts = await pools.migrator.query(
+      'SELECT kind, provider_payment_id FROM eventhub.payment_alert WHERE reference = $1',
+      [reference],
+    );
+    expect(alerts.rows).toEqual([
+      {
+        kind: 'second_payment',
+        provider_payment_id: (JSON.parse(second.body) as { data: Row }).data.payment_id,
+      },
+    ]);
 
     const refund = await call({
       method: 'POST',
@@ -160,6 +175,7 @@ describe('orders on Xendit (simulated)', () => {
     expect(xendit.refunds).toHaveLength(1);
     const sent = xendit.refunds[0]! as Row & { amount: number };
     expect(sent.amount).toBe(300_000);
+    expect(sent.payment_id).toBe(firstPayment);
     const done = xendit.delivery(
       'refund.succeeded',
       { ...sent, updated: new Date().toISOString() },

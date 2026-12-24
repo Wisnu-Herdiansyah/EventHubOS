@@ -5,6 +5,7 @@ import {
   InvalidPaymentRequest,
   RefundRefused,
   type CheckoutRequest,
+  type PaymentEvent,
   type PaymentGateway,
   type PaymentOutcome,
   type RefundOutcome,
@@ -32,6 +33,11 @@ export interface PaymentGatewayHarness {
   webhookFor(
     reference: string,
     outcome: PaymentOutcome | 'other',
+    sentAt: Date,
+  ): Promise<{ body: string; headers: Record<string, string> }>;
+  /** As webhookFor `paid`, for a buyer who pays the same checkout again (ADR-0093). */
+  secondPaymentFor(
+    reference: string,
     sentAt: Date,
   ): Promise<{ body: string; headers: Record<string, string> }>;
   /** As webhookFor, for a refund made with this reference. */
@@ -141,6 +147,26 @@ export function paymentGatewayContract(
         expect(e!.eventId).toMatch(/\S/);
         expect(e!.occurredAt).toBeInstanceOf(Date);
       }
+    });
+
+    it('tells a second payment of one checkout from a repeated report (ADR-0093)', async () => {
+      const h = await makeHarness();
+      const r = request(h);
+      await h.gateway.createCheckout(r);
+      const d = await h.webhookFor(r.reference, 'paid', now);
+      const read = (x: typeof d) => h.gateway.parseWebhook(x.body, x.headers, now) as PaymentEvent;
+      const first = read(d);
+      const second = read(await h.secondPaymentFor(r.reference, now));
+      expect(first.providerPaymentId).toMatch(/\S/);
+      expect(read(d)).toEqual(first);
+      expect(second).toMatchObject({
+        outcome: 'paid',
+        reference: r.reference,
+        providerCheckoutId: first.providerCheckoutId,
+      });
+      expect(second.providerPaymentId).toMatch(/\S/);
+      expect(second.providerPaymentId).not.toBe(first.providerPaymentId);
+      expect(second.eventId).not.toBe(first.eventId);
     });
 
     /** A checkout the provider says was paid, and a refund request for all of it. */

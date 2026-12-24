@@ -1,6 +1,6 @@
 /**
  * Payments and refunds that need a person at EventHub (ADR-0089). The database keeps the same
- * list (migration 0049).
+ * list (migration 0052).
  */
 export const PAYMENT_ALERT_KINDS = [
   /** Money arrived for an order that is not here, such as one deleted unpaid. */
@@ -9,6 +9,8 @@ export const PAYMENT_ALERT_KINDS = [
   'amount_mismatch',
   /** Money arrived through another checkout than the order's. */
   'checkout_mismatch',
+  /** An order that was already paid was paid again (ADR-0093). */
+  'second_payment',
   /** The provider reports a refund EventHub did not ask for. */
   'refund_without_order',
   /** The provider's report of a refund names another refund ID or amount. */
@@ -25,6 +27,7 @@ export const PAYMENT_ALERT_TITLES: Readonly<Record<PaymentAlertKind, string>> = 
   payment_without_order: 'Payment for an order that is not here',
   amount_mismatch: 'Wrong amount paid',
   checkout_mismatch: 'Payment through another checkout',
+  second_payment: 'Order paid twice',
   refund_without_order: 'Refund EventHub did not ask for',
   refund_mismatch: 'Refund does not match',
   refund_conflict: 'Order may have been refunded twice',

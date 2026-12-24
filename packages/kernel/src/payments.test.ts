@@ -17,6 +17,8 @@ paymentGatewayContract('in_memory', async () => {
     sellerAccountId: account.providerAccountId,
     webhookFor: (reference, outcome, sentAt) =>
       Promise.resolve(gateway.webhookFor(reference, outcome, sentAt)),
+    secondPaymentFor: (reference, sentAt) =>
+      Promise.resolve(gateway.secondPaymentFor(reference, sentAt)),
     refundWebhookFor: (reference, outcome, sentAt) =>
       Promise.resolve(gateway.refundWebhookFor(reference, outcome, sentAt)),
     forge: (body, sentAt) => gateway.forge(body, sentAt),
@@ -124,6 +126,27 @@ describe('InMemoryPaymentGateway', () => {
     const now = new Date('2027-03-01T09:00:00Z');
     for (const body of ['not json', JSON.stringify({ id: 'e', type: 'paid' })]) {
       expect(() => g.parseWebhook(body, signLike(KEY, body, now), now)).toThrow('malformed');
+    }
+  });
+
+  it('accepts a payment the provider did not name, but not an ID it cannot read (ADR-0093)', () => {
+    const g = new InMemoryPaymentGateway(KEY);
+    const now = new Date('2027-03-01T09:00:00Z');
+    const parse = (over: object) => {
+      const body = JSON.stringify({
+        id: 'evt_1',
+        type: 'paid',
+        reference: 'order-00000003',
+        checkout_id: 'chk_1',
+        amount: 1000,
+        occurred_at: now.toISOString(),
+        ...over,
+      });
+      return g.parseWebhook(body, signLike(KEY, body, now), now);
+    };
+    expect(parse({})).toMatchObject({ outcome: 'paid', providerPaymentId: null });
+    for (const payment_id of ['', 5, 'x'.repeat(129)]) {
+      expect(() => parse({ payment_id })).toThrow('malformed');
     }
   });
 });

@@ -53,7 +53,8 @@ organization), with the operator's name in `metadata.operator`.
 
 **Platform → Payment alerts** lists payments and refunds that need a person. Each says what to do.
 
-1. Find the payment or refund at the payment provider by its reference.
+1. Find the payment or refund at the payment provider by its reference. For **Order paid twice**, use
+   the payment ID instead: both payments have the same reference, and only the second goes back.
 2. Sort the money out there, or ask the organizer to refund the order from its Tickets page.
 3. Choose **Mark as handled** and write what was done. Leave out buyers' names and addresses.
 

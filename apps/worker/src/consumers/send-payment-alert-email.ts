@@ -37,6 +37,7 @@ export function sendPaymentAlertConsumer(
           out_reference: string;
           out_expected: string | null;
           out_reported: string | null;
+          out_payment_id: string | null;
         }>('SELECT * FROM eventhub.payment_alert_details($1)', [p.alertId]);
         const a = rows[0];
         if (!a) return;
@@ -47,6 +48,7 @@ export function sendPaymentAlertConsumer(
           `Organization: ${a.out_organization ?? 'unknown'}`,
           `Provider: ${a.out_provider}`,
           `Reference: ${a.out_reference}`,
+          ...(a.out_payment_id ? [`Payment ID to return: ${a.out_payment_id}`] : []),
           ...(a.out_expected ? [`Expected: ${rupiah(a.out_expected)}`] : []),
           ...(a.out_reported ? [`Reported by the provider: ${rupiah(a.out_reported)}`] : []),
         ];

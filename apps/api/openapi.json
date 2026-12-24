@@ -19763,6 +19763,7 @@
               "payment_without_order",
               "amount_mismatch",
               "checkout_mismatch",
+              "second_payment",
               "refund_without_order",
               "refund_mismatch",
               "refund_conflict",
@@ -19786,6 +19787,12 @@
           },
           "reference": {
             "type": "string"
+          },
+          "providerPaymentId": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "expectedAmountRupiah": {
             "anyOf": [
@@ -19848,6 +19855,7 @@
           "eventName",
           "provider",
           "reference",
+          "providerPaymentId",
           "expectedAmountRupiah",
           "reportedAmountRupiah",
           "raisedAt",
