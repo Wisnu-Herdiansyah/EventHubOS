@@ -64,7 +64,7 @@ export type RefundFailure =
 /** Why a refund did not go through (ADR-0083), and that the buyer keeps their tickets. */
 export function refundFailureText(reason: RefundFailure | null): string {
   if (reason === 'not_refundable') {
-    return 'This payment cannot be refunded through the payment provider: the way the buyer paid does not allow it, or the time limit has passed. No money was sent back. Repay the buyer directly, for example by bank transfer. EventHub does not track that: the order stays paid and its tickets still work.';
+    return 'This payment cannot be refunded through the payment provider: the way the buyer paid does not allow it, or the time limit has passed. No money was sent back. Repay the buyer directly, for example by bank transfer, then an Owner or billing admin marks the order as repaid. Until then its tickets still work.';
   }
   const why =
     reason === 'insufficient_balance'

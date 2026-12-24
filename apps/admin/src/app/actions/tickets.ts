@@ -185,6 +185,34 @@ export async function refundOrderAction(_prev: FormState, form: FormData): Promi
   redirect(`${ticketsPage(at.organizationId, at.eventId, 'refund')}&order=${orderId}`);
 }
 
+/**
+ * Records that the organizer repaid the buyer themselves (ADR-0092, billing.manage): for an order
+ * the payment provider can never refund. Moves no money.
+ */
+export async function markRepaidAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const at = ids(form);
+  const orderId = formText(form, 'orderId');
+  if (!at || !UUID.test(orderId)) return SOMETHING_WRONG;
+  try {
+    const client = await api();
+    unwrap(
+      await client.POST(
+        '/v1/organizations/{organizationId}/events/{eventId}/orders/{orderId}/repaid',
+        {
+          params: {
+            path: { ...at, orderId },
+            header: { 'Idempotency-Key': formText(form, 'idempotencyKey') },
+          },
+          body: { note: formText(form, 'note') },
+        },
+      ),
+    );
+  } catch (error) {
+    return { ...errorToFormState(error), values: submittedValues(form) };
+  }
+  redirect(`${ticketsPage(at.organizationId, at.eventId, 'repaid')}&order=${orderId}`);
+}
+
 export type RefundRun = components['schemas']['EventRefundRun'];
 
 /**

@@ -28,7 +28,7 @@ say how the buyer paid, so there is no warning beforehand.
 
 ## Limits
 
-- **EventHub does not record a direct repayment.** The order stays paid, its tickets still work and
+- **EventHub does not record a direct repayment** (changed by ADR-0092). The order stays paid, its tickets still work and
   its seats stay sold. The notice says so. Recording it would stop the tickets on the organizer's word
   that the buyer was repaid, which is a decision of its own.
 - `INELIGIBLE_TRANSACTION` is documented only as "not eligible for a refund". Whether Xendit also

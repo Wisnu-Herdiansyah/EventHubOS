@@ -431,6 +431,21 @@ test('an order the provider can never refund says to repay the buyer directly (A
   await expect(card).toContainText('2 (Rp 26.000)');
   await expect(card.getByRole('button')).toHaveCount(0);
   await expectAccessible(page);
+
+  // ADR-0092: after repaying Ayu, the Owner says so; the note is required.
+  await row.getByRole('button', { name: 'Mark as repaid for Ayu Lestari’s order' }).click();
+  const repaid = page.getByRole('dialog', { name: 'Did you repay Ayu Lestari?' });
+  await expectAccessible(page);
+  await repaid.getByRole('button', { name: 'Mark Rp 13.000 as repaid' }).click();
+  await expect(repaid).toContainText('Say how and when you repaid the buyer.');
+  await repaid.getByLabel('How you repaid them').fill('Bank transfer, 24 December');
+  await repaid.getByRole('button', { name: 'Mark Rp 13.000 as repaid' }).click();
+  await expect(page.getByText('Marked as repaid. The tickets no longer work')).toBeVisible();
+  await expect(row).toContainText('Refunded');
+  await expect(row).toContainText('Bank transfer, 24 December');
+  await expect(row.getByRole('button')).toHaveCount(0);
+  await expect(card).toContainText('1 (Rp 13.000): the payment provider cannot refund these');
+  await expectAccessible(page);
 });
 
 test('a billing admin finds an order and refunds it, without the attendee list (ADR-0087)', async ({

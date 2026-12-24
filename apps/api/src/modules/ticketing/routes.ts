@@ -146,6 +146,10 @@ const refundSchema = z
       .enum(['insufficient_balance', 'refused', 'provider_failed', 'not_refundable'])
       .nullable(),
     requestedAt: z.string(),
+    /** The organizer repaid the buyer outside EventHub and says so here (ADR-0092). */
+    direct: z.boolean(),
+    /** What they wrote about it; null for other refunds, and once the buyer is removed. */
+    note: z.string().nullable(),
   })
   .meta({ id: 'TicketOrderRefund' });
 type RefundDto = z.infer<typeof refundSchema>;
@@ -342,6 +346,7 @@ export function refundsAvailable(s: TicketingSettings): boolean {
 const REFUND_JSON = `(SELECT jsonb_build_object('status', f.status, 'amountRupiah', f.amount_rupiah,
           'platformFeeReturnedRupiah', f.platform_fee_returned_rupiah,
           'sent', f.provider_refund_id IS NOT NULL, 'failureReason', f.failure_reason,
+          'direct', f.direct, 'note', f.note,
           'requestedAt', to_char(f.requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
      FROM eventhub.ticket_refund f
     WHERE f.order_id = o.id AND f.organization_id = o.organization_id
@@ -625,6 +630,42 @@ async function raisePaymentAlert(
   ]);
 }
 
+/** Outbox: tell the buyer, and any guest, that the order is refunded or repaid. */
+async function tellRefunded(
+  client: PoolClient,
+  actor: Actor,
+  organizationId: string,
+  refunded: { orderId: string; refundId: string; direct: boolean },
+  correlationId: string,
+): Promise<void> {
+  await enqueueEvent(
+    client,
+    createDomainEvent({
+      eventType: ORDER_REFUNDED,
+      schemaVersion: 1,
+      actor,
+      organizationId,
+      aggregateType: 'ticket_order',
+      aggregateId: refunded.orderId,
+      correlationId,
+      payload: refunded,
+    }),
+  );
+  const guests = await client.query<{ out_registration_id: string }>(
+    'SELECT * FROM eventhub.order_guests($1, $2)',
+    [refunded.orderId, organizationId],
+  );
+  for (const g of guests.rows) {
+    await tellGuestWithdrawn(
+      client,
+      organizationId,
+      refunded.orderId,
+      g.out_registration_id,
+      correlationId,
+    );
+  }
+}
+
 async function applyRefundEvent(
   pool: Pool,
   provider: string,
@@ -675,32 +716,13 @@ async function applyRefundEvent(
       },
     );
     if (r.out_result !== 'refund_succeeded') return;
-    await enqueueEvent(
+    await tellRefunded(
       client,
-      createDomainEvent({
-        eventType: ORDER_REFUNDED,
-        schemaVersion: 1,
-        actor: SYSTEM,
-        organizationId: r.out_organization_id,
-        aggregateType: 'ticket_order',
-        aggregateId: r.out_order_id,
-        correlationId,
-        payload: { orderId: r.out_order_id, refundId: r.out_refund_id },
-      }),
+      SYSTEM,
+      r.out_organization_id,
+      { orderId: r.out_order_id, refundId: r.out_refund_id!, direct: false },
+      correlationId,
     );
-    const guests = await client.query<{ out_registration_id: string }>(
-      'SELECT * FROM eventhub.order_guests($1, $2)',
-      [r.out_order_id, r.out_organization_id],
-    );
-    for (const g of guests.rows) {
-      await tellGuestWithdrawn(
-        client,
-        r.out_organization_id,
-        r.out_order_id,
-        g.out_registration_id,
-        correlationId,
-      );
-    }
   });
 }
 
@@ -1379,6 +1401,97 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
           );
           return { status: 200, body: rows[0]!.refund };
         });
+      },
+    }),
+
+    // ADR-0092: for an order the provider can never refund.
+    defineRoute({
+      method: 'POST',
+      path: '/v1/organizations/:organizationId/events/:eventId/orders/:orderId/repaid',
+      operationId: 'markTicketOrderRepaid',
+      summary:
+        'Record that the organizer repaid the buyer of an order the payment provider can never refund (ADR-0092). Owners and billing admins only (billing.manage). Moves no money. The order’s tickets stop working, its seats go back on sale and the buyer is emailed. Cannot be undone. 409 for any other order.',
+      tags: ['ticketing'],
+      requires: 'billing.manage',
+      idempotent: true,
+      schemas: {
+        params: orderParams,
+        body: z
+          .object({
+            note: z
+              .string()
+              .trim()
+              .min(1, 'Say how and when you repaid the buyer.')
+              .max(500, 'Use at most 500 characters.'),
+          })
+          .strict()
+          .meta({ id: 'MarkOrderRepaidRequest' }),
+        response: { status: 200, schema: refundSchema },
+      },
+      async handler({ principal, params, body, correlationId, idempotencyKey, idempotencyScope }) {
+        return withOrganization(
+          pool,
+          principal,
+          params.organizationId,
+          'billing.manage',
+          (client, access) =>
+            runIdempotentCommand(
+              client,
+              { actorId: principal.userId, scope: idempotencyScope, key: idempotencyKey!, body },
+              async () => {
+                const marked = await client.query<{
+                  out_outcome: string;
+                  out_refund_id: string | null;
+                }>('SELECT * FROM eventhub.mark_order_repaid($1, $2, $3, $4)', [
+                  params.eventId,
+                  params.orderId,
+                  access.userId,
+                  body.note,
+                ]);
+                const { out_outcome: outcome, out_refund_id: refundId } = marked.rows[0]!;
+                if (outcome === 'not_found') throw notFound('Order');
+                if (outcome === 'already_refunded') {
+                  throw new AppError(
+                    'conflict',
+                    'This order is already refunded, or a refund is under way.',
+                    { details: { reason: 'already_refunded' } },
+                  );
+                }
+                if (!refundId) {
+                  throw new AppError(
+                    'conflict',
+                    'Only an order the payment provider cannot refund can be marked as repaid. Refund this one instead.',
+                    { details: { reason: 'not_repayable' } },
+                  );
+                }
+                const { rows } = await client.query<{ refund: RefundDto }>(
+                  `SELECT ${REFUND_JSON} AS refund FROM eventhub.ticket_order o
+                    WHERE o.organization_id = $1 AND o.id = $2`,
+                  [access.organizationId, params.orderId],
+                );
+                const actor: Actor = { type: 'user', id: access.userId };
+                // The note stays with the order, where it can be erased; the audit log keeps none.
+                await audit(
+                  client,
+                  access.organizationId,
+                  actor,
+                  'ticket_order.repaid_directly',
+                  'ticket_order',
+                  params.orderId,
+                  correlationId,
+                  { eventId: params.eventId, refundId, amountRupiah: rows[0]!.refund.amountRupiah },
+                );
+                await tellRefunded(
+                  client,
+                  actor,
+                  access.organizationId,
+                  { orderId: params.orderId, refundId, direct: true },
+                  correlationId,
+                );
+                return { status: 200, body: rows[0]!.refund };
+              },
+            ),
+        );
       },
     }),
 
