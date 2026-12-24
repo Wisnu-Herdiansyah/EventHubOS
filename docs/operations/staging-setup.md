@@ -7,11 +7,11 @@ The engineer has no credentials for the Google project, so **these commands have
 the engineer**. Check each with `--help` if it is refused, and share the error text (never a
 password or key).
 
-## Status (2026-11-12)
+## Status (2026-12-24)
 
 | Item                       | State                                                                  |
 | -------------------------- | ---------------------------------------------------------------------- |
-| Vercel team                | Exists                                                                 |
+| Vercel team                | Exists, on the **Hobby** plan; no EventHub projects yet                |
 | Google Cloud project       | `event-hub-2b58e` (the Firebase project), created by the product owner |
 | Billing (Blaze plan)       | **Not confirmed.** Cloud SQL and Cloud Run need it                     |
 | Region                     | Singapore, `asia-southeast1` (ADR-0055)                                |
@@ -105,7 +105,7 @@ guide for steps 1 and 2.
 
 ## 5. Continue with the deployment guide
 
-The next steps are in `staging-deploy.md`: four scripts for Google Cloud, then the two Vercel
+The next steps are in `staging-deploy.md`: scripts for Google Cloud, then the two Vercel
 projects.
 
 ## Settings, for reference
@@ -119,27 +119,32 @@ postgres://<role>:<password>@localhost/eventhub?host=/cloudsql/event-hub-2b58e:a
 
 ### API and worker (Secret Manager for secrets, plain settings on the Cloud Run service)
 
-| Name                              | Used by     | Value                                                                                | Secret     |
-| --------------------------------- | ----------- | ------------------------------------------------------------------------------------ | ---------- |
-| `EVENTHUB_ENV`                    | both        | `staging`                                                                            | no         |
-| `DATABASE_APP_URL`                | API         | Connection as role `eventhub_app`                                                    | **Secret** |
-| `DATABASE_WORKER_URL`             | worker      | Connection as role `eventhub_worker`                                                 | **Secret** |
-| `DATABASE_MIGRATOR_URL`           | migrate job | Connection as role `eventhub_migrator`                                               | **Secret** |
-| `MFA_ENCRYPTION_KEY`              | API         | A new random 32 bytes, base64 (`openssl rand -base64 32`)                            | **Secret** |
-| `EMAIL_TOKEN_SECRET`              | worker      | A new random string of at least 32 characters                                        | **Secret** |
-| `RESEND_API_KEY`                  | worker      | From the email provider                                                              | **Secret** |
-| `VISITOR_ADDRESS_KEY`             | API         | A new random string (`openssl rand -hex 32`); the same value in both Vercel projects | **Secret** |
-| `OBJECT_STORE`                    | both        | `gcs`                                                                                | no         |
-| `GCS_BUCKET`                      | both        | `event-hub-2b58e-images-staging`                                                     | no         |
-| `EVENT_PUBLISHER`                 | worker      | `postgres_outbox`                                                                    | no         |
-| `EMAIL_SENDER`, `EMAIL_FROM`      | worker      | `resend`, and a sender on your verified domain                                       | no         |
-| `APP_BASE_URL`, `PUBLIC_SITE_URL` | worker      | The admin origin; `https://{handle}.<your site domain>`                              | no         |
-| `PASSKEY_ORIGIN`                  | API         | The admin app's https origin                                                         | no         |
-| `RATE_LIMIT_STORE`                | API         | `valkey` once step 4a is done; otherwise leave unset (per-instance counting)         | no         |
-| `VALKEY_URL`                      | API         | `valkeys://<address>:<port>` of the Memorystore instance (step 4a)                   | **Secret** |
-| `VALKEY_CA_CERT`                  | API         | The instance's server CA certificate (PEM)                                           | no         |
+| Name                         | Used by     | Value                                                                                | Secret     |
+| ---------------------------- | ----------- | ------------------------------------------------------------------------------------ | ---------- |
+| `EVENTHUB_ENV`               | both        | `staging`                                                                            | no         |
+| `DATABASE_APP_URL`           | API         | Connection as role `eventhub_app`                                                    | **Secret** |
+| `DATABASE_WORKER_URL`        | worker      | Connection as role `eventhub_worker`                                                 | **Secret** |
+| `DATABASE_MIGRATOR_URL`      | migrate job | Connection as role `eventhub_migrator`                                               | **Secret** |
+| `MFA_ENCRYPTION_KEY`         | API         | A new random 32 bytes, base64 (`openssl rand -base64 32`)                            | **Secret** |
+| `EMAIL_TOKEN_SECRET`         | worker      | A new random string of at least 32 characters                                        | **Secret** |
+| `RESEND_API_KEY`             | worker      | From the email provider                                                              | **Secret** |
+| `VISITOR_ADDRESS_KEY`        | API         | A new random string (`openssl rand -hex 32`); the same value in both Vercel projects | **Secret** |
+| `OBJECT_STORE`               | both        | `gcs`                                                                                | no         |
+| `GCS_BUCKET`                 | both        | `event-hub-2b58e-images-staging`                                                     | no         |
+| `EVENT_PUBLISHER`            | worker      | `postgres_outbox`                                                                    | no         |
+| `EMAIL_SENDER`, `EMAIL_FROM` | worker      | `resend`, and a sender on your verified domain                                       | no         |
+| `APP_BASE_URL`               | worker      | The admin origin                                                                     | no         |
+| `PUBLIC_SITE_URL`            | both        | `https://{handle}.<your site domain>`                                                | no         |
+| `RESEND_WEBHOOK_SECRET`      | API         | Signing secret of the bounce webhook (`staging-deploy.md`, step 5)                   | **Secret** |
+| `PASSKEY_ORIGIN`             | API         | The admin app's https origin                                                         | no         |
+| `RATE_LIMIT_STORE`           | API         | `valkey` once step 4a is done; otherwise leave unset (per-instance counting)         | no         |
+| `VALKEY_URL`                 | API         | `valkeys://<address>:<port>` of the Memorystore instance (step 4a)                   | **Secret** |
+| `VALKEY_CA_CERT`             | API         | The instance's server CA certificate (PEM)                                           | no         |
 
 Images need no key: the services use their own service account (ADR-0051).
+
+Leave `PAYMENT_GATEWAY` and the fee settings unset: ticket sales stay off, and the API refuses a
+gateway in staging until the Xendit adapter is verified (ADR-0090).
 
 ### Vercel project `eventhub-admin`
 

@@ -1,6 +1,6 @@
 # ADR-0059: Staging deployment by script
 
-- Status: accepted
+- Status: accepted; extended by ADR-0096 (worker before API, email webhook, operator commands)
 - Date: 2026-11-16
 - Builds on: ADR-0053 (container images), ADR-0056 (Vercel and Google Cloud), ADR-0057 (Cloud SQL
   socket), ADR-0058 (signed visitor addresses)

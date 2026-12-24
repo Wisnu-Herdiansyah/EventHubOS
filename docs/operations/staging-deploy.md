@@ -1,6 +1,6 @@
 # Staging deployment: commands (ADR-0059)
 
-What the product owner runs after `staging-setup.md` steps 1 to 4. Four scripts for Google Cloud,
+What the product owner runs after `staging-setup.md` steps 1 to 4. Scripts for Google Cloud,
 then two projects on Vercel.
 
 **Not yet run against Google or Vercel.** The engineer has no credentials for either. The scripts
@@ -55,9 +55,10 @@ About 10 minutes.
 scripts/staging/03-database.sh
 ```
 
-Two Cloud Run jobs: the first creates the three roles, the second applies the 54 migrations.
-Expect the second to end with `migrations: applied [...]`. This is verification step 1: a
-permission error here is the first thing to report.
+Two Cloud Run jobs: the first creates the three roles, the second applies the 55 migrations.
+Expect the second to end with `migrations: applied [...]`. This is verification step 1.
+The jobs need only the rights Google documents for `postgres` (ADR-0096); if one is still refused,
+report the error text.
 
 ## 4. API and worker
 
@@ -65,11 +66,32 @@ permission error here is the first thing to report.
 ADMIN_ORIGIN=https://admin.example.com SITE_DOMAIN=events.example.com EMAIL_FROM='EventHub <no-reply@mail.example.com>' scripts/staging/04-services.sh
 ```
 
+The worker is deployed before the API, so that it knows every kind of event the API can write.
+Ticket sales stay off: no payment gateway is set.
+
 Use your own three values. The last line printed is the API's address, for example
 `https://eventhub-api-….a.run.app`. It is not a secret. Open `<that address>/health/ready` in a
 browser: expect `200`.
 
-## 5. Vercel
+## 5. Email bounces
+
+Without this, EventHub works but does not learn that an address bounced or that someone reported
+an email as spam, and keeps sending to it (ADR-0043).
+
+1. In the email provider's dashboard, add a webhook to
+   `<the API's address>/v1/webhooks/email-feedback` for the events listed in ADR-0043.
+2. Store its signing secret (typing is hidden):
+
+```bash
+scripts/staging/05-email-webhook.sh
+```
+
+3. Run step 4 again with the same three values.
+
+## 6. Vercel
+
+**Plan.** Vercel's Hobby plan is for personal, non-commercial use, and the team is on it. Confirm
+with Vercel's current terms whether staging fits; real use of EventHub needs a paid plan.
 
 These are dashboard steps, written from Vercel's general model and **not yet tried on this
 repository**. Create two projects from the same GitHub repository.
@@ -113,13 +135,34 @@ gcloud secrets versions access latest --secret=visitor-address-key --project eve
 
 Redeploy both projects after setting the variables.
 
-## 6. Then
+## 7. Legal documents and platform staff
 
-Tell the engineer that steps 1 to 5 are done, with the two public addresses (not secrets). The
+The database can be reached only from Cloud Run, so these run there as a job.
+
+Organizations cannot be created until EventHub's Terms of Service and Privacy Policy are published
+(ADR-0075); see `legal-documents-runbook.md`. Use the real addresses of the two documents:
+
+```bash
+scripts/staging/operator.sh legal terms 2027-01-15 https://legal.example.com/terms/2027-01-15 --by "Your Name"
+```
+
+```bash
+scripts/staging/operator.sh legal privacy 2027-01-15 https://legal.example.com/privacy/2027-01-15 --by "Your Name"
+```
+
+Sign up in the admin app first, then make that account platform staff (see
+`platform-staff-runbook.md`):
+
+```bash
+scripts/staging/operator.sh staff grant you@example.com --by "Your Name"
+```
+
+The project's Cloud Run history keeps these arguments, including the email address.
+
+## 8. Then
+
+Tell the engineer that steps 1 to 7 are done, with the two public addresses (not secrets). The
 checks in `hybrid-platform-verification.md` follow.
-
-Organizations cannot be created in staging or production until EventHub's Terms of Service and
-Privacy Policy are published (ADR-0075); see `legal-documents-runbook.md`.
 
 ## Running a step again
 
@@ -128,6 +171,9 @@ Privacy Policy are published (ADR-0075); see `legal-documents-runbook.md`.
 | New code                            | Steps 2, 3 and 4, in that order                      |
 | A new email API key                 | Add a version to `resend-api-key`, then step 4       |
 | A different admin address or domain | Step 4 with the new values, then the Vercel settings |
+
+Deploy order for new code: migrations, worker, API, then the two Vercel projects. Vercel deploys a
+push to `main` by itself, so run steps 2 to 4 for a merge soon after it.
 
 ## What is and is not proven
 
@@ -141,7 +187,10 @@ that records every call):
 - the settings given to the API, the worker and the migration job are accepted by each one's own
   configuration loader in staging mode;
 - each service account may read exactly the secrets its service is given, and no more;
-- the roles job runs before the migrations job;
+- the roles job runs before the migrations job, and the worker is deployed before the API;
+- the roles and migrations need no superuser: the integration suite sets its database up with only
+  the rights Google documents for Cloud SQL's `postgres` user (ADR-0096);
+- the legal and staff commands reach the job with each argument whole;
 - step 4 refuses a non-https admin address, and refuses to run without the email key.
 
 **Not proven**, because it needs the real platforms:

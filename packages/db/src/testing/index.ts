@@ -19,7 +19,7 @@ export function testDatabaseUrls(): TestDatabaseUrls {
   return inject('eventhubDb');
 }
 
-/** Pools for each role. The migrator pool (BYPASSRLS) is for fixtures/assertions only. */
+/** Pools for each role. The migrator pool (sees every row) is for fixtures/assertions only. */
 export function createTestPools(): {
   app: Pool;
   worker: Pool;

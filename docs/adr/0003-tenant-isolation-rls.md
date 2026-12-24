@@ -17,7 +17,8 @@ bypass RLS.
    yields `404` (indistinguishable from non-existence), insufficient role yields `403`.
    Only then is `app.organization_id` set with `set_config(..., is_local => true)`.
 3. **Database roles** (created by `pnpm db:bootstrap`):
-   - `eventhub_migrator` — schema owner, used only by the migration job.
+   - `eventhub_migrator` — schema owner, used only by the migration job. Reaches every row through its
+     own policy, not `BYPASSRLS` (ADR-0096).
    - `eventhub_app` — runtime; `NOBYPASSRLS`, owns nothing, column-level grants, no `DELETE`.
    - `eventhub_worker` — outbox relay; delivery-state columns only.
 4. **Every tenant-owned table**: `organization_id NOT NULL`, `ENABLE` + `FORCE ROW LEVEL
@@ -36,7 +37,8 @@ SECURITY`, policies comparing to `current_organization_id()`. Missing context ma
 
 - Two independent layers must both fail for a cross-tenant read. Mutation tests during the
   Phase 0 build confirmed each layer's tests fail when that layer is removed.
-- Every new tenant table must add RLS policies and grants in its migration; the catalog test
+- Every new tenant table must add RLS policies (including `migrator_all`, ADR-0096) and grants in
+  its migration; the catalog test
   enforces RLS presence, reviewers enforce policy correctness.
 - Cross-tenant platform operations (support tooling, reporting) need dedicated roles/policies and
   their own ADR; they must not reuse `eventhub_app`.

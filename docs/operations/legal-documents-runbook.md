@@ -12,7 +12,7 @@ legal review) has supplied them.
 
 ## Publish a version
 
-With `EVENTHUB_ENV` and `DATABASE_MIGRATOR_URL` set:
+With `EVENTHUB_ENV` and `DATABASE_MIGRATOR_URL` set (on staging, use `scripts/staging/operator.sh` instead; `staging-deploy.md`, step 7):
 
 ```bash
 pnpm legal:publish terms 2027-01-15 https://legal.your-domain.example/terms/2027-01-15 --by "Your Name"

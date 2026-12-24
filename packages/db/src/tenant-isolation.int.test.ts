@@ -46,6 +46,35 @@ describe('PostgreSQL RLS tenant isolation (runtime role)', () => {
     expect(rows[0]).toEqual({ rolsuper: false, rolbypassrls: false, owned: '0' });
   });
 
+  it('no role bypasses RLS, and the runtime roles cannot act as the migrator', async () => {
+    const { rows } = await pools.migrator.query<{ role: string; bypass: boolean; acts: boolean }>(
+      `SELECT rolname AS role, rolsuper OR rolbypassrls AS bypass,
+              pg_has_role(rolname, 'eventhub_migrator', 'MEMBER') AS acts
+         FROM pg_roles WHERE rolname LIKE 'eventhub\\_%' AND rolname NOT LIKE '%test%' ORDER BY 1`,
+    );
+    expect(rows).toEqual([
+      { role: 'eventhub_app', bypass: false, acts: false },
+      { role: 'eventhub_migrator', bypass: false, acts: true },
+      { role: 'eventhub_worker', bypass: false, acts: false },
+    ]);
+  });
+
+  it('every table with RLS lets the migrator, and only it, reach every row (ADR-0096)', async () => {
+    // Without this policy the reviewed SECURITY DEFINER functions would silently find no rows.
+    const { rows } = await pools.migrator.query<{ table: string }>(
+      `SELECT c.relname AS table FROM pg_class c
+        WHERE c.relnamespace = 'eventhub'::regnamespace AND c.relkind IN ('r', 'p')
+          AND c.relrowsecurity
+          AND NOT EXISTS (SELECT 1 FROM pg_policies p
+                           WHERE p.schemaname = 'eventhub' AND p.tablename = c.relname
+                             AND p.policyname = 'migrator_all' AND p.cmd = 'ALL'
+                             AND p.permissive = 'PERMISSIVE'
+                             AND p.roles = '{eventhub_migrator}' AND p.qual = 'true'
+                             AND p.with_check = 'true')`,
+    );
+    expect(rows).toEqual([]);
+  });
+
   it('every table with organization_id has RLS enabled and forced', async () => {
     const { rows } = await pools.migrator.query<{
       table: string;
