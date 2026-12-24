@@ -214,13 +214,14 @@ const orderSchema = z
     refund: refundSchema.nullable(),
     /**
      * Payments received after the order was already paid (ADR-0093), oldest first. EventHub staff
-     * deal with them; handled does not say that the money was returned.
+     * deal with them. returned is null while open, and when they were handled before ADR-0098.
      */
     secondPayments: z.array(
       z.object({
         amountRupiah: z.number().int(),
         receivedAt: z.iso.datetime(),
         handled: z.boolean(),
+        returned: z.boolean().nullable(),
       }),
     ),
   })
@@ -1330,6 +1331,7 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
                 amountRupiah: number;
                 receivedAt: string;
                 handled: boolean;
+                returned: boolean | null;
               }>;
               lines: Array<{
                 ticketTypeId: string;
@@ -1338,7 +1340,7 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
                 unitPriceRupiah: number;
               }>;
             }>(
-              `SELECT x.*, eventhub.order_second_payments(x.id) AS second_payments FROM (
+              `SELECT x.*, eventhub.order_second_payments_v2(x.id) AS second_payments FROM (
                SELECT o.id, o.reference, o.buyer_name, o.buyer_email,
                       CASE WHEN o.refunded_at IS NOT NULL THEN 'refunded'
                            WHEN EXISTS (SELECT 1 FROM eventhub.ticket_refund p

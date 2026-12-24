@@ -403,6 +403,22 @@ export async function enableMfaViaApi(token: string): Promise<string> {
   return setup.secret;
 }
 
+/** Makes an account EventHub platform staff, as the operator script does. */
+export async function makeStaff(email: string): Promise<void> {
+  const { default: pg } = await import('pg');
+  const client = new pg.Client({ connectionString: process.env.E2E_FIXTURE_DATABASE_URL });
+  await client.connect();
+  try {
+    await client.query(
+      `INSERT INTO eventhub.platform_staff (user_id)
+       SELECT id FROM eventhub.app_user WHERE email = $1`,
+      [email],
+    );
+  } finally {
+    await client.end();
+  }
+}
+
 /** Signs in an account that has two-step verification on. */
 export async function signInWithCode(page: Page, email: string, key: string): Promise<void> {
   await signIn(page, email);

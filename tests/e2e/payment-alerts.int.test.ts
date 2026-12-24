@@ -19,6 +19,7 @@ import { buildApp } from '../../apps/api/src/app.ts';
 import { DatabaseSessionAuthenticator } from '../../apps/api/src/modules/identity/authenticator.ts';
 import { setPlatformStaff } from '../../apps/api/src/modules/platform/staff-admin.ts';
 import { sendPaymentAlertConsumer } from '../../apps/worker/src/consumers/send-payment-alert-email.ts';
+import { sendSecondPaymentReturnedConsumer } from '../../apps/worker/src/consumers/send-second-payment-returned-email.ts';
 import { sendSecondPaymentConsumer } from '../../apps/worker/src/consumers/send-second-payment-email.ts';
 import { OutboxDispatchPublisher } from '../../apps/worker/src/outbox-dispatch-publisher.ts';
 import { relayOnce } from '../../apps/worker/src/outbox-relay.ts';
@@ -49,6 +50,7 @@ interface Alert {
   resolvedAt: string | null;
   resolvedBy: string | null;
   note: string | null;
+  moneyReturned: boolean | null;
 }
 
 /** EventHub staff hear about payments and refunds that need a person (ADR-0089). */
@@ -59,6 +61,7 @@ describe('payment alerts', () => {
   const publisher = new OutboxDispatchPublisher(pools.worker, [
     sendPaymentAlertConsumer(inbox, { appBaseUrl: APP }),
     sendSecondPaymentConsumer(inbox),
+    sendSecondPaymentReturnedConsumer(inbox),
   ]);
   let app: FastifyInstance;
   let staff: FixtureUser;
@@ -261,12 +264,12 @@ describe('payment alerts', () => {
     expect(res.statusCode, res.body).toBe(200);
     return res.json<{ data: Alert[] }>().data.filter((a) => a.reference === reference);
   };
-  const resolve = (id: string, note: string, as = staff, key = idem()) =>
+  const resolve = (id: string, note: string, as = staff, key = idem(), moneyReturned?: boolean) =>
     call({
       method: 'POST',
       url: `/v1/platform/payment-alerts/${id}/resolve`,
       headers: { ...auth(as), ...key },
-      payload: { note },
+      payload: { note, ...(moneyReturned === undefined ? {} : { moneyReturned }) },
     });
   const mailsAbout = (text: string, to = staff.email) =>
     inbox.sent.filter(
@@ -499,7 +502,9 @@ describe('payment alerts', () => {
     await o.paid({ payment_id: b });
     await o.paid({ payment_id: c, amount: 175_000 });
     const first = (await alertsFor(o.reference)).find((a) => a.providerPaymentId === b)!;
-    expect((await resolve(first.id, 'Returned it at the provider.')).statusCode).toBe(200);
+    expect(
+      (await resolve(first.id, 'Returned it at the provider.', staff, idem(), true)).statusCode,
+    ).toBe(200);
     // An alert of another kind is not a second payment.
     await deliver({ type: 'paid', reference: o.reference, checkout_id: 'chk_x', amount: 1_000 });
     expect((await alertsFor(o.reference)).map((a) => a.kind).sort()).toEqual([
@@ -518,8 +523,8 @@ describe('payment alerts', () => {
     const time = expect.stringMatching(/^\d{4}-\d\d-\d\dT[\d:.]+Z$/) as string;
     // Exactly these fields: no note, no staff name, no payment ID.
     expect(secondOf(o.reference)).toEqual([
-      { amountRupiah: 200_000, receivedAt: time, handled: true },
-      { amountRupiah: 175_000, receivedAt: time, handled: false },
+      { amountRupiah: 200_000, receivedAt: time, handled: true, returned: true },
+      { amountRupiah: 175_000, receivedAt: time, handled: false, returned: null },
     ]);
     expect(seen.body).not.toContain(b);
     expect(seen.body).not.toContain('Returned it');
@@ -535,7 +540,7 @@ describe('payment alerts', () => {
           await client.query("SELECT set_config('app.organization_id', $1, true)", [orgId]);
         }
         const { rows } = await client.query<{ p: unknown[] }>(
-          'SELECT eventhub.order_second_payments($1) AS p',
+          'SELECT eventhub.order_second_payments_v2($1) AS p',
           [o.orderId],
         );
         return rows[0]!.p.length;
@@ -547,6 +552,132 @@ describe('payment alerts', () => {
     expect(await read(o.e.orgId)).toBe(2);
     expect(await read(other.orgId)).toBe(0);
     expect(await read(null)).toBe(0);
+  });
+
+  it('tells the buyer once staff say a second payment was returned (ADR-0098)', async () => {
+    const back = (email: string) =>
+      inbox.sent.filter((m) => m.to === email && m.template === 'second_payment_returned');
+    const o = await newOrder();
+    await o.paid({ payment_id: 'pay_1' });
+    const [b, c] = [`pay_${randomUUID()}`, `pay_${randomUUID()}`];
+    await o.paid({ payment_id: b, amount: 175_000 });
+    await o.paid({ payment_id: c });
+    const alertOf = async (payment: string, status = 'open') =>
+      (await alertsFor(o.reference, status)).find((a) => a.providerPaymentId === payment)!;
+    const first = await alertOf(b);
+    expect(first.moneyReturned).toBeNull();
+
+    // The answer is required, and nothing happens without it.
+    const missing = await resolve(first.id, 'Sent back');
+    expect(missing.statusCode).toBe(400);
+    expect(missing.json().error.details.fields).toMatchObject([{ path: 'moneyReturned' }]);
+    expect(await alertOf(b)).toBeTruthy();
+
+    const key = idem();
+    const note = 'Sent back, internal case 12';
+    expect((await resolve(first.id, note, staff, key, true)).statusCode).toBe(200);
+    expect((await resolve(first.id, note, staff, key, true)).statusCode).toBe(200);
+    expect((await resolve(first.id, note, staff, idem(), true)).statusCode).toBe(409);
+    await drain();
+    expect(back(o.email)).toHaveLength(1);
+    const { subject, text } = back(o.email)[0]!;
+    expect(subject).toMatch(/^Your second payment was returned: /);
+    expect(text).toContain('Hello Ayu Lestari,');
+    expect(text).toContain('returned your second payment of Rp 175.000');
+    expect(text).toContain('your tickets are not affected');
+    expect(text).toContain(`Order reference: ${o.reference}`);
+    for (const hidden of [b, note, staff.email]) expect(text).not.toContain(hidden);
+    expect(text).not.toMatch(/https?:/);
+    expect(await alertOf(b, 'resolved')).toMatchObject({ moneyReturned: true, note });
+
+    // Not returned: handled, and no email.
+    expect(
+      (await resolve((await alertOf(c)).id, 'Buyer keeps it', staff, idem(), false)).statusCode,
+    ).toBe(200);
+    await drain();
+    expect(back(o.email)).toHaveLength(1);
+    expect(await alertOf(c, 'resolved')).toMatchObject({ moneyReturned: false });
+    const audits = await pools.migrator.query(
+      `SELECT organization_id, actor_type, metadata FROM eventhub.audit_event
+        WHERE action = 'ticket_order.second_payment_returned' AND target_id = $1`,
+      [o.orderId],
+    );
+    expect(audits.rows).toEqual([
+      {
+        organization_id: o.e.orgId,
+        actor_type: 'platform_support',
+        metadata: { amountRupiah: 175_000 },
+      },
+    ]);
+
+    // The worker reads only what was returned, for the right organization; the API's role never.
+    const details = async (alert: string, org: string) =>
+      (
+        await pools.worker.query('SELECT * FROM eventhub.second_payment_returned_details($1, $2)', [
+          alert,
+          org,
+        ])
+      ).rows.length;
+    expect(await details(first.id, o.e.orgId)).toBe(1);
+    expect(await details(first.id, (await event()).orgId)).toBe(0);
+    expect(await details((await alertOf(c, 'resolved')).id, o.e.orgId)).toBe(0);
+    await expect(
+      pools.app.query('SELECT * FROM eventhub.second_payment_returned_details($1, $2)', [
+        first.id,
+        o.e.orgId,
+      ]),
+    ).rejects.toThrow(/permission denied/);
+  });
+
+  it('does not claim working tickets, or write to a removed buyer, about a returned payment (ADR-0098)', async () => {
+    const back = (email: string) =>
+      inbox.sent.filter((m) => m.to === email && m.template === 'second_payment_returned');
+    const twice = async () => {
+      const o = await newOrder();
+      await o.paid({ payment_id: 'pay_1' });
+      await o.paid({ payment_id: `pay_${randomUUID()}` });
+      return { ...o, alert: (await alertsFor(o.reference))[0]! };
+    };
+    const refunded = await twice();
+    await refund(refunded.e, refunded.orderId);
+    await resolve(refunded.alert.id, 'Sent back', staff, idem(), true);
+    await drain();
+    expect(back(refunded.email)).toHaveLength(1);
+    expect(back(refunded.email)[0]!.text).not.toContain('tickets');
+
+    const removed = await twice();
+    await pools.migrator.query(
+      `UPDATE eventhub.ticket_order SET buyer_email = NULL, buyer_name = NULL,
+              personal_data_erased_at = now() WHERE id = $1`,
+      [removed.orderId],
+    );
+    await resolve(removed.alert.id, 'Sent back', staff, idem(), true);
+    await drain();
+    expect(back(removed.email)).toEqual([]);
+
+    // Another kind takes no answer.
+    const wrong = await newOrder();
+    await wrong.paid({ amount: 1_000 });
+    const [a] = await alertsFor(wrong.reference);
+    expect((await resolve(a!.id, 'Sent back', staff, idem(), true)).statusCode).toBe(400);
+    expect(await alertsFor(wrong.reference)).toHaveLength(1);
+  });
+
+  it('lets the previous API version close and read second payments during a deployment (ADR-0098)', async () => {
+    const o = await newOrder();
+    await o.paid({ payment_id: 'pay_1' });
+    await o.paid({ payment_id: `pay_${randomUUID()}` });
+    const [a] = await alertsFor(o.reference);
+    const { rows } = await pools.app.query<{ outcome: string }>(
+      `SELECT eventhub.platform_resolve_payment_alert($1, $2, 'x', 'c') AS outcome`,
+      [staff.id, a!.id],
+    );
+    expect(rows).toEqual([{ outcome: 'resolved' }]);
+    expect(await alertsFor(o.reference, 'resolved')).toMatchObject([{ moneyReturned: null }]);
+    await drain();
+    expect(
+      inbox.sent.filter((m) => m.template === 'second_payment_returned' && m.to === o.email),
+    ).toEqual([]);
   });
 
   it('raises a second payment while a wrong amount waits, and never without both IDs (ADR-0093)', async () => {
@@ -787,6 +918,11 @@ describe('payment alerts', () => {
     const o = await newOrder();
     await o.paid({ amount: 1_000 });
     const [a] = await alertsFor(o.reference);
+    // Not even that the alert is a second payment, which needs an answer (ADR-0098).
+    const paidTwice = await newOrder();
+    await paidTwice.paid({ payment_id: 'pay_1' });
+    await paidTwice.paid({ payment_id: `pay_${randomUUID()}` });
+    const [twice] = await alertsFor(paidTwice.reference);
     const noMfa = await staffMember(false);
     for (const u of [o.e.owner, noMfa]) {
       expect((await list(u)).statusCode).toBe(403);
@@ -798,6 +934,12 @@ describe('payment alerts', () => {
         pools.app.query(`SELECT eventhub.platform_resolve_payment_alert($1, $2, 'x', 'c')`, [
           u.id,
           a!.id,
+        ]),
+      ).rejects.toThrow('not platform staff');
+      await expect(
+        pools.app.query(`SELECT eventhub.platform_resolve_payment_alert($1, $2, 'x', NULL, 'c')`, [
+          u.id,
+          twice!.id,
         ]),
       ).rejects.toThrow('not platform staff');
     }

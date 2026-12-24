@@ -81,6 +81,8 @@ const paymentAlert = z
     /** Null on a resolved alert that settled itself. */
     resolvedBy: z.string().nullable(),
     note: z.string().nullable(),
+    /** Whether a second payment went back (ADR-0098); null for other kinds, and while open. */
+    moneyReturned: z.boolean().nullable(),
   })
   .meta({ id: 'PaymentAlert' });
 
@@ -189,6 +191,7 @@ export function platformRoutes(pool: Pool): AnyRoute[] {
             out_resolved_by: string | null;
             out_note: string | null;
             out_payment_id: string | null;
+            out_money_returned: boolean | null;
           }>('SELECT * FROM eventhub.platform_payment_alerts($1, $2)', [
             principal.userId,
             query.status === 'resolved',
@@ -210,6 +213,7 @@ export function platformRoutes(pool: Pool): AnyRoute[] {
                 resolvedAt: r.out_resolved_at?.toISOString() ?? null,
                 resolvedBy: r.out_resolved_by,
                 note: r.out_note,
+                moneyReturned: r.out_money_returned,
               })),
             },
           };
@@ -222,7 +226,7 @@ export function platformRoutes(pool: Pool): AnyRoute[] {
       path: '/v1/platform/payment-alerts/:alertId/resolve',
       operationId: 'resolvePaymentAlert',
       summary:
-        'Mark a payment alert as dealt with, saying what was done. Changes no order and moves no money. 409 when it already is. Staff only; audited.',
+        'Mark a payment alert as dealt with, saying what was done. Changes no order and moves no money. A second payment also needs moneyReturned: when true, the buyer is emailed that it went back (ADR-0098). 409 when it already is. Staff only; audited.',
       tags: ['platform'],
       requires: 'platform_staff',
       idempotent: true,
@@ -235,6 +239,8 @@ export function platformRoutes(pool: Pool): AnyRoute[] {
               .trim()
               .min(1, 'Say what was done.')
               .max(500, 'Use at most 500 characters.'),
+            /** Required for a second payment, refused for every other kind. */
+            moneyReturned: z.boolean().optional(),
           })
           .strict()
           .meta({ id: 'ResolvePaymentAlertRequest' }),
@@ -255,14 +261,35 @@ export function platformRoutes(pool: Pool): AnyRoute[] {
             },
             async () => {
               const { rows } = await client.query<{ outcome: string }>(
-                'SELECT eventhub.platform_resolve_payment_alert($1, $2, $3, $4) AS outcome',
-                [principal.userId, params.alertId, body.note, correlationId],
+                'SELECT eventhub.platform_resolve_payment_alert($1, $2, $3, $4, $5) AS outcome',
+                [
+                  principal.userId,
+                  params.alertId,
+                  body.note,
+                  body.moneyReturned ?? null,
+                  correlationId,
+                ],
               );
               const outcome = rows[0]!.outcome;
               if (outcome === 'not_found') throw new AppError('not_found', 'Alert not found.');
               if (outcome === 'already_resolved') {
                 throw new AppError('conflict', 'This alert has already been dealt with.', {
                   details: { reason: 'already_resolved' },
+                });
+              }
+              if (outcome === 'answer_missing' || outcome === 'answer_not_expected') {
+                throw new AppError('validation_failed', 'Invalid request body.', {
+                  details: {
+                    fields: [
+                      {
+                        path: 'moneyReturned',
+                        message:
+                          outcome === 'answer_missing'
+                            ? 'Say whether the payment was returned.'
+                            : 'Only a second payment takes this answer.',
+                      },
+                    ],
+                  },
                 });
               }
               return { status: 200, body: { resolved: true as const } };

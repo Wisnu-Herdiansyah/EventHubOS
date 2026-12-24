@@ -14,6 +14,9 @@ import {
   test,
   uniqueEmail,
   visitor,
+  enableMfaViaApi,
+  makeStaff,
+  verifiedAccount,
 } from './support';
 
 /** The payment provider sends a webhook, signed as the in-memory gateway signs (ADR-0081). */
@@ -314,6 +317,29 @@ test('a buyer names a guest, who gets their own ticket and is on the door list (
   await expect(twiceRow).toContainText('EventHub is looking into it.');
   await expect(twiceRow).toContainText('Do not repay the buyer or refund the order');
   await expectAccessible(page);
+
+  // Staff return it: the buyer is told, and the organizer sees it (ADR-0098).
+  const staff = await verifiedAccount('returns-staff');
+  await makeStaff(staff.email);
+  await enableMfaViaApi(staff.token);
+  const open = await apiCall<{ data: Array<{ id: string; reference: string }> }>(
+    'GET',
+    '/v1/platform/payment-alerts',
+    undefined,
+    staff.token,
+  );
+  const alert = open.data.find((a) => a.reference === o.reference)!;
+  await apiCall(
+    'POST',
+    `/v1/platform/payment-alerts/${alert.id}/resolve`,
+    { note: 'Sent back', moneyReturned: true },
+    staff.token,
+  );
+  const returned = await mailMessage(email, 'second_payment_returned');
+  expect(returned.text).toContain('returned your second payment of Rp 300.000');
+  await page.reload();
+  await expect(twiceRow).toContainText('EventHub returned it to the buyer.');
+  await expect(twiceRow).not.toContainText('Do not repay the buyer');
 
   // The buyer's email leads to the order page.
   const link = /https?:\/\/\S+\/orders\/ord-[0-9a-f]{32}/.exec(

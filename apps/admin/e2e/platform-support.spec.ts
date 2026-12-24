@@ -6,6 +6,7 @@ import {
   createOrgViaApi,
   enableMfaViaApi,
   expectAccessible,
+  makeStaff,
   mailMessage,
   signIn,
   signInWithCode,
@@ -14,21 +15,6 @@ import {
 } from './support';
 
 /** Makes an account platform staff, as the operator command does (test database only). */
-async function makeStaff(email: string): Promise<void> {
-  const { default: pg } = await import('pg');
-  const client = new pg.Client({ connectionString: process.env.E2E_FIXTURE_DATABASE_URL });
-  await client.connect();
-  try {
-    await client.query(
-      `INSERT INTO eventhub.platform_staff (user_id)
-       SELECT id FROM eventhub.app_user WHERE email = $1`,
-      [email],
-    );
-  } finally {
-    await client.end();
-  }
-}
-
 test('an Owner lets EventHub support look at the organization, then turns it off (ADR-0045)', async ({
   page,
   browser,
@@ -211,10 +197,27 @@ test('staff see a payment that needs a person and mark it as handled (ADR-0089)'
   await dialog.getByRole('button', { name: 'Mark as handled' }).click();
   await expect(page.getByText(reference)).toHaveCount(0);
 
+  // A second payment also asks whether the money went back (ADR-0098).
+  await second.getByRole('button', { name: 'Mark as handled' }).click();
+  await expect(
+    dialog.getByRole('group', { name: 'Was the second payment returned?' }),
+  ).toBeVisible();
+  await dialog.getByLabel('What was done').fill('Sent back at the provider');
+  await dialog.getByRole('button', { name: 'Mark as handled' }).click();
+  await expect(dialog.getByText('Say whether the payment was returned.')).toBeVisible();
+  await expect(dialog.getByLabel('What was done')).toHaveValue('Sent back at the provider');
+  await expectAccessible(page);
+  await dialog.getByRole('radio', { name: /^Yes\./ }).check();
+  await dialog.getByRole('button', { name: 'Mark as handled' }).click();
+  await expect(page.getByText(twice, { exact: true })).toHaveCount(0);
+
   await page.getByRole('link', { name: 'Show handled alerts' }).click();
   const handled = page.getByRole('table', { name: 'Handled payment alerts' });
   await expect(handled.getByRole('row').filter({ hasText: reference })).toContainText(
     `Returned at the provider (${staff.email})`,
+  );
+  await expect(handled.getByRole('row').filter({ hasText: twice })).toContainText(
+    `Returned.Sent back at the provider (${staff.email})`,
   );
   await expectAccessible(page);
 });

@@ -29,6 +29,7 @@ describe('email suppression policy (ADR-0043)', () => {
       'mfa_disabled',
       'order_refunded',
       'second_payment',
+      'second_payment_returned',
       'payment_alert',
       'guest_ticket',
       'guest_ticket_withdrawn',

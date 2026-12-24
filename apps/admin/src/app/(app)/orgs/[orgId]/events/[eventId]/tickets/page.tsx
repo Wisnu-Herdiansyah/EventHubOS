@@ -376,9 +376,11 @@ export default async function TicketsPage({
                         <span key={i} className="text-secondary text-sm">
                           Another {rupiah(p.amountRupiah)} arrived{' '}
                           {formatInZone(p.receivedAt, evt.timezone)}.{' '}
-                          {p.handled
-                            ? 'EventHub has dealt with it.'
-                            : 'EventHub is looking into it.'}
+                          {p.returned
+                            ? 'EventHub returned it to the buyer.'
+                            : p.handled
+                              ? 'EventHub has dealt with it.'
+                              : 'EventHub is looking into it.'}
                         </span>
                       ))}
                       {o.secondPayments.some((p) => !p.handled) ? (

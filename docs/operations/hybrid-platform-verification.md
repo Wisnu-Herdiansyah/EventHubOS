@@ -9,7 +9,7 @@ Setup steps for the product owner are in `staging-setup.md`, and the deployment 
 
 ## Steps
 
-1. **Roles and RLS.** Run the bootstrap and migration jobs from the `api` image. Expect all 56
+1. **Roles and RLS.** Run the bootstrap and migration jobs from the `api` image. Expect all 57
    migrations to apply and the three roles to exist without `BYPASSRLS`. Cloud SQL's `postgres`
    user is not a full superuser. The jobs are tested with the rights Google documents for it
    (ADR-0096), so a permission error here means the real ones differ: report its text.

@@ -95,11 +95,15 @@ export function LiftBounceForm(props: { address: string; idempotencyKey: string 
 export function ResolvePaymentAlertDialog(props: {
   alertId: string;
   reference: string;
+  /** Asks whether the money went back; if so, the buyer is emailed (ADR-0098). */
+  secondPayment: boolean;
   idempotencyKey: string;
 }) {
   const [state, action] = useActionState(resolvePaymentAlertAction, initialFormState);
   const id = `alert-note-${props.alertId}`;
   const error = state.fields?.note;
+  const answerError = state.fields?.moneyReturned;
+  const answer = state.values?.moneyReturned;
   return (
     <Dialog
       trigger={{
@@ -118,6 +122,37 @@ export function ResolvePaymentAlertDialog(props: {
         <FormMessage state={state} />
         <input type="hidden" name="alertId" value={props.alertId} />
         <input type="hidden" name="idempotencyKey" value={props.idempotencyKey} />
+        {props.secondPayment ? (
+          <fieldset
+            className="fieldset"
+            aria-describedby={answerError ? `${id}-answer-error` : undefined}
+          >
+            <legend className="fieldset__legend">Was the second payment returned?</legend>
+            <label className="checkbox">
+              <input
+                type="radio"
+                name="moneyReturned"
+                value="yes"
+                defaultChecked={answer === 'yes'}
+              />
+              <span>Yes. EventHub emails the buyer that it was returned.</span>
+            </label>
+            <label className="checkbox">
+              <input
+                type="radio"
+                name="moneyReturned"
+                value="no"
+                defaultChecked={answer === 'no'}
+              />
+              <span>No. The buyer gets no email.</span>
+            </label>
+            {answerError ? (
+              <span className="field__error" id={`${id}-answer-error`}>
+                {answerError}
+              </span>
+            ) : null}
+          </fieldset>
+        ) : null}
         <div className="field">
           <label className="field__label" htmlFor={id}>
             What was done
@@ -128,6 +163,7 @@ export function ResolvePaymentAlertDialog(props: {
             className="textarea"
             rows={3}
             maxLength={500}
+            defaultValue={state.values?.note}
             aria-describedby={error ? `${id}-error ${id}-hint` : `${id}-hint`}
             aria-invalid={error ? true : undefined}
           />
