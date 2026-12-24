@@ -39,6 +39,8 @@ paymentGatewayContract('xendit (simulated from its documentation)', async () => 
     sellerAccountId: seller.providerAccountId,
     webhookFor: (reference, outcome, sentAt) =>
       Promise.resolve(xendit.webhookFor(reference, outcome, sentAt)),
+    secondPaymentFor: (reference, sentAt) =>
+      Promise.resolve(xendit.webhookFor(reference, 'paid', sentAt)),
     refundWebhookFor: (reference, outcome, sentAt) => {
       const r = xendit.refunds.find((x) => x.reference_id === reference)!;
       return Promise.resolve(
@@ -248,6 +250,32 @@ describe('XenditPaymentGateway', () => {
     await s.gateway.createRefund(r);
     s.xendit.refunds[0]!.status = 'FAILED';
     await expect(s.gateway.createRefund(r)).rejects.toThrow(RefundRefused);
+  });
+
+  it('refunds the payment the order was paid with, not the one the session names now (ADR-0093)', async () => {
+    const s = setup();
+    const r = await paid(s);
+    const session = s.xendit.sessions.get(r.providerCheckoutId)!;
+    const first = session.payment_id as string;
+    session.payment_id = 'py-second';
+    await s.gateway.createRefund({ ...r, providerPaymentId: first });
+    expect(s.xendit.refunds).toMatchObject([{ payment_id: first }]);
+  });
+
+  it('still reads a payment whose ID is missing or cannot be stored (ADR-0093)', async () => {
+    const { xendit, gateway } = setup();
+    const r = checkout();
+    const c = await gateway.createCheckout(r);
+    const d = xendit.webhookFor(r.reference, 'paid', now);
+    for (const payment_id of [null, 'p'.repeat(129), 'a b']) {
+      const body = JSON.parse(d.body) as { data: Row };
+      body.data.payment_id = payment_id;
+      expect(gateway.parseWebhook(JSON.stringify(body), d.headers)).toMatchObject({
+        outcome: 'paid',
+        providerPaymentId: null,
+        eventId: `payment_session.completed:${c.providerCheckoutId}`,
+      });
+    }
   });
 
   it('accepts a retry a day later under the same event ID', async () => {

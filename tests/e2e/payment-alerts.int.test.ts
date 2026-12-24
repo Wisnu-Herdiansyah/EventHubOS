@@ -42,6 +42,7 @@ interface Alert {
   organizationName: string | null;
   eventName: string | null;
   reference: string;
+  providerPaymentId: string | null;
   expectedAmountRupiah: number | null;
   reportedAmountRupiah: number | null;
   resolvedAt: string | null;
@@ -374,6 +375,90 @@ describe('payment alerts', () => {
     expect(await alertsFor(o.reference)).toEqual([]);
     await o.paid({ checkout_id: 'chk_other' });
     expect(await alertsFor(o.reference)).toMatchObject([{ kind: 'checkout_mismatch' }]);
+  });
+
+  it('raises a second payment once, names it, and leaves the order alone (ADR-0093)', async () => {
+    const o = await newOrder();
+    await o.paid({ payment_id: 'pay_first' });
+    // The same payment reported again, or one the provider does not name.
+    await o.paid({ payment_id: 'pay_first' });
+    await o.paid();
+    expect(await alertsFor(o.reference)).toEqual([]);
+
+    const [b, c] = [`pay_${randomUUID()}`, `pay_${randomUUID()}`];
+    const again = await o.paid({ payment_id: b });
+    await again();
+    await o.paid({ payment_id: b }); // another event about the same payment
+    // Still noticed once the order is refunded, whatever the amount.
+    await refund(o.e, o.orderId);
+    await refundWebhook((await refundOf(o.orderId)).reference, 'refund_succeeded');
+    await o.paid({ payment_id: c, amount: 1_000 });
+    const alerts = await alertsFor(o.reference);
+    expect(alerts).toMatchObject([
+      { kind: 'second_payment', providerPaymentId: b, reportedAmountRupiah: 200_000 },
+      { kind: 'second_payment', providerPaymentId: c, reportedAmountRupiah: 1_000 },
+    ]);
+    expect(alerts[0]).toMatchObject({ expectedAmountRupiah: 200_000, note: null });
+    expect((await list(staff)).body).not.toContain(o.email);
+
+    const { rows } = await pools.migrator.query(
+      `SELECT o.status, o.provider_payment_id, o.paid_amount_rupiah::int AS paid,
+              (SELECT count(*)::int FROM eventhub.admission_ticket t WHERE t.order_id = o.id) AS tickets,
+              (SELECT count(*)::int FROM eventhub.audit_event a
+                WHERE a.target_id = o.id AND a.organization_id = o.organization_id
+                  AND a.action = 'ticket_order.second_payment') AS audits
+         FROM eventhub.ticket_order o WHERE o.id = $1`,
+      [o.orderId],
+    );
+    expect(rows).toEqual([
+      { status: 'paid', provider_payment_id: 'pay_first', paid: 200_000, tickets: 2, audits: 2 },
+    ]);
+    await drain();
+    expect(mailsAbout(`Payment ID to return: ${b}`)).toHaveLength(1);
+    expect(mailsAbout(b)[0]!.subject).toBe('Payment alert: Order paid twice');
+  });
+
+  it('raises a second payment while a wrong amount waits, and never without both IDs (ADR-0093)', async () => {
+    const wrong = await newOrder();
+    await wrong.paid({ amount: 150_000, payment_id: 'pay_wrong' });
+    await wrong.paid({ payment_id: `pay_${randomUUID()}` });
+    expect((await alertsFor(wrong.reference)).map((a) => a.kind).sort()).toEqual([
+      'amount_mismatch',
+      'second_payment',
+    ]);
+    const unnamed = await newOrder();
+    await unnamed.paid();
+    await unnamed.paid({ payment_id: `pay_${randomUUID()}` });
+    expect(await alertsFor(unnamed.reference)).toEqual([]);
+
+    // A repeated report is no second payment, whatever its event ID.
+    const { checkout } = await checkoutOf(wrong.reference);
+    const repeat = await pools.app.query<{ out_result: string }>(
+      `SELECT * FROM eventhub.apply_payment_event('in_memory', $1, 'paid', $2, $3, 150000, now(),
+                                                  'pay_wrong')`,
+      [`evt_${randomUUID()}`, wrong.reference, checkout],
+    );
+    expect(repeat.rows).toMatchObject([{ out_result: 'ignored' }]);
+    // The database checks it again: not for the order's own payment, or an unpaid order.
+    const raise = async (reference: string, payment: string) =>
+      (
+        await pools.app.query<{ id: string | null }>(
+          `SELECT eventhub.raise_second_payment_alert('in_memory', $1, $2, 5, 'c') AS id`,
+          [reference, payment],
+        )
+      ).rows[0]!.id;
+    expect(await raise(wrong.reference, 'pay_wrong')).toBeNull();
+    expect(await raise((await newOrder()).reference, 'pay_x')).toBeNull();
+  });
+
+  it('still takes payments from the previous API version during a deployment (ADR-0093)', async () => {
+    const o = await newOrder();
+    const { checkout } = await checkoutOf(o.reference);
+    const { rows } = await pools.app.query<{ out_result: string }>(
+      `SELECT * FROM eventhub.apply_payment_event('in_memory', $1, 'paid', $2, $3, 200000, now())`,
+      [`evt_${randomUUID()}`, o.reference, checkout],
+    );
+    expect(rows).toMatchObject([{ out_result: 'paid' }]);
   });
 
   it('raises refunds that do not match, were not asked for, or may have been paid twice', async () => {

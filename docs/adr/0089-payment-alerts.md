@@ -64,8 +64,8 @@ years, like the amounts of paid orders. Open alerts are kept.
 - With no staff set up (`pnpm platform:staff grant`), alerts are recorded but nobody is emailed.
 - The 1-day and 7-day limits are fixed. Check them against Xendit's refund times when its adapter
   is built (D2).
-- A second payment for an order that is already paid is still ignored without an alert: the test
-  gateway cannot tell it from a repeated report. The Xendit adapter must settle this.
+- A second payment for an order that is already paid was ignored without an alert. ADR-0093 adds
+  `second_payment`.
 - Entries from before this change are not turned into alerts. No real payments have been taken.
 
 ## Tests

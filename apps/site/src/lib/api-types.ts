@@ -2551,11 +2551,12 @@ export interface components {
             /** Format: uuid */
             id: string;
             /** @enum {string} */
-            kind: "payment_without_order" | "amount_mismatch" | "checkout_mismatch" | "refund_without_order" | "refund_mismatch" | "refund_conflict" | "refund_unanswered";
+            kind: "payment_without_order" | "amount_mismatch" | "checkout_mismatch" | "second_payment" | "refund_without_order" | "refund_mismatch" | "refund_conflict" | "refund_unanswered";
             organizationName: string | null;
             eventName: string | null;
             provider: string;
             reference: string;
+            providerPaymentId: string | null;
             expectedAmountRupiah: number | null;
             reportedAmountRupiah: number | null;
             /** Format: date-time */

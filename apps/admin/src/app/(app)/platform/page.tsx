@@ -113,6 +113,11 @@ export default async function PlatformPage({
                     cell: (a) => (
                       <>
                         <code>{a.reference}</code> ({a.provider})
+                        {a.providerPaymentId ? (
+                          <div>
+                            Payment ID: <code>{a.providerPaymentId}</code>
+                          </div>
+                        ) : null}
                       </>
                     ),
                   },

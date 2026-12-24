@@ -71,6 +71,8 @@ const paymentAlert = z
     provider: z.string(),
     /** The order's or refund's reference, to find it at the payment provider. */
     reference: z.string(),
+    /** The payment to return, for a second payment (ADR-0093); null for every other kind. */
+    providerPaymentId: z.string().nullable(),
     expectedAmountRupiah: z.number().int().nullable(),
     /** Null when the provider has said nothing. */
     reportedAmountRupiah: z.number().int().nullable(),
@@ -186,6 +188,7 @@ export function platformRoutes(pool: Pool): AnyRoute[] {
             out_resolved_at: Date | null;
             out_resolved_by: string | null;
             out_note: string | null;
+            out_payment_id: string | null;
           }>('SELECT * FROM eventhub.platform_payment_alerts($1, $2)', [
             principal.userId,
             query.status === 'resolved',
@@ -200,6 +203,7 @@ export function platformRoutes(pool: Pool): AnyRoute[] {
                 eventName: r.out_event,
                 provider: r.out_provider,
                 reference: r.out_reference,
+                providerPaymentId: r.out_payment_id,
                 expectedAmountRupiah: r.out_expected === null ? null : Number(r.out_expected),
                 reportedAmountRupiah: r.out_reported === null ? null : Number(r.out_reported),
                 raisedAt: r.out_raised_at.toISOString(),

@@ -153,6 +153,7 @@ test('staff see a payment that needs a person and mark it as handled (ADR-0089)'
   await makeStaff(staff.email);
   const key = await enableMfaViaApi(staff.token);
   const reference = `ord-${randomBytes(16).toString('hex')}`;
+  const twice = `ord-${randomBytes(16).toString('hex')}`;
   const { default: pg } = await import('pg');
   const client = new pg.Client({ connectionString: process.env.E2E_FIXTURE_DATABASE_URL });
   await client.connect();
@@ -160,6 +161,15 @@ test('staff see a payment that needs a person and mark it as handled (ADR-0089)'
     await client.query(
       `SELECT eventhub.raise_payment_alert('payment_without_order', 'in_memory', $1, 75000, 'e2e')`,
       [reference],
+    );
+    // An order paid twice (ADR-0093): both payments share its reference, so the ID is shown.
+    await client.query(
+      `INSERT INTO eventhub.payment_alert (kind, organization_id, order_id, provider, reference,
+                                           provider_payment_id, expected_amount_rupiah,
+                                           reported_amount_rupiah)
+       SELECT 'second_payment', id, gen_random_uuid(), 'in_memory', $1, $2, 50000, 50000
+         FROM eventhub.organization LIMIT 1`,
+      [twice, `pay_${twice}`],
     );
   } finally {
     await client.end();
@@ -174,6 +184,10 @@ test('staff see a payment that needs a person and mark it as handled (ADR-0089)'
   const row = open.getByRole('row').filter({ hasText: reference });
   await expect(row).toContainText('Rp 75.000');
   await expect(row).toContainText('return the money there');
+  const second = open.getByRole('row').filter({ hasText: twice });
+  await expect(second).toContainText('Order paid twice');
+  await expect(second).toContainText(`Payment ID: pay_${twice}`);
+  await expect(second).toContainText('Return the second payment at the provider');
   await expect(row).toContainText(/\d{2}:\d{2} UTC(?! UTC)/);
   await expectAccessible(page);
 

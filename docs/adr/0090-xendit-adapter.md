@@ -59,8 +59,9 @@ The buyer's name and address are not sent to Xendit; a one-time session does not
 2. A second session under a used reference, and a refund under a used reference.
 3. That `payment_id` is set on a completed session, and which webhooks a sub-account sends to the
    platform's address, with which token.
-4. A payment close to the session's expiry, and whether a session can be paid twice. A second payment
-   on a paid order still raises no alert (ADR-0089).
+4. A payment close to the session's expiry, and whether a session can be paid twice. If so, how the
+   second payment is reported: a completed session with another `payment_id` raises an alert, a
+   `payment.capture` alone does not (ADR-0093).
 5. The fee split, including when the payment method's own fee leaves too little for it.
 6. The 1-day and 7-day limits for silent refunds against real refund times.
 

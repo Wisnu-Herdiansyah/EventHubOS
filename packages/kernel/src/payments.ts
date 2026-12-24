@@ -83,6 +83,11 @@ export interface PaymentEvent {
   /** Our reference from the checkout. */
   reference: string;
   providerCheckoutId: string;
+  /**
+   * The provider's ID of the payment itself, for `paid`: a repeated report names the same one, a
+   * second payment another (ADR-0093). Null when the provider did not name it.
+   */
+  providerPaymentId: string | null;
   /** What was paid (for `paid`), in whole rupiah; checked against the order by the caller. */
   amount: Rupiah;
   occurredAt: Date;
@@ -95,6 +100,8 @@ export interface RefundRequest {
   sellerAccountId: string;
   /** The checkout the buyer paid. */
   providerCheckoutId: string;
+  /** The payment to refund, when known: a checkout may have been paid twice (ADR-0093). */
+  providerPaymentId?: string | null;
   /** What the buyer gets back, in whole rupiah. */
   amount: Rupiah;
   /** The part of `amount` taken from EventHub's platform fee; the seller pays the rest. */
@@ -241,6 +248,7 @@ export class InMemoryPaymentGateway implements PaymentGateway {
   readonly #key: string;
   readonly #checkouts = new Map<string, { request: CheckoutRequest; checkout: Checkout }>();
   readonly #refunds = new Map<string, { request: RefundRequest; refund: Refund }>();
+  readonly #payments = new Map<string, string>();
   readonly #accounts = new Map<string, SellerAccount>();
 
   constructor(signingKey: string) {
@@ -344,6 +352,25 @@ export class InMemoryPaymentGateway implements PaymentGateway {
     outcome: PaymentOutcome | 'other',
     sentAt: Date,
   ): { body: string; headers: Record<string, string> } {
+    const paymentId = this.#payments.get(reference) ?? `pay_${randomUUID()}`;
+    if (outcome === 'paid') this.#payments.set(reference, paymentId);
+    return this.#paymentWebhook(reference, outcome, paymentId, sentAt);
+  }
+
+  /** Test helper: as webhookFor `paid`, for a buyer who pays the same checkout again. */
+  secondPaymentFor(
+    reference: string,
+    sentAt: Date,
+  ): { body: string; headers: Record<string, string> } {
+    return this.#paymentWebhook(reference, 'paid', `pay_${randomUUID()}`, sentAt);
+  }
+
+  #paymentWebhook(
+    reference: string,
+    outcome: PaymentOutcome | 'other',
+    paymentId: string,
+    sentAt: Date,
+  ): { body: string; headers: Record<string, string> } {
     const known = this.#checkouts.get(reference);
     if (!known) throw new Error(`in-memory gateway: no checkout ${reference}`);
     const body = JSON.stringify({
@@ -351,6 +378,7 @@ export class InMemoryPaymentGateway implements PaymentGateway {
       type: outcome,
       reference,
       checkout_id: known.checkout.providerCheckoutId,
+      ...(outcome === 'paid' ? { payment_id: paymentId } : {}),
       amount: known.request.amount,
       occurred_at: sentAt.toISOString(),
     });
@@ -398,6 +426,8 @@ export class InMemoryPaymentGateway implements PaymentGateway {
       typeof p.id !== 'string' ||
       typeof p.reference !== 'string' ||
       typeof subjectId !== 'string' ||
+      (p.payment_id !== undefined &&
+        (typeof p.payment_id !== 'string' || !/^\w[\w-]{0,127}$/.test(p.payment_id))) ||
       typeof p.amount !== 'number' ||
       !isRupiah(p.amount) ||
       Number.isNaN(occurredAt.getTime())
@@ -407,6 +437,11 @@ export class InMemoryPaymentGateway implements PaymentGateway {
     const common = { eventId: p.id, reference: p.reference, amount: p.amount, occurredAt };
     return isRefund
       ? { ...common, outcome: p.type as RefundOutcome, providerRefundId: subjectId }
-      : { ...common, outcome: p.type as PaymentOutcome, providerCheckoutId: subjectId };
+      : {
+          ...common,
+          outcome: p.type as PaymentOutcome,
+          providerCheckoutId: subjectId,
+          providerPaymentId: p.type === 'paid' ? (p.payment_id ?? null) : null,
+        };
   }
 }

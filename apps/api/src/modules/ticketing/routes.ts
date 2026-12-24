@@ -454,10 +454,11 @@ async function sendRefund(
       amount_rupiah: string;
       platform_fee_returned_rupiah: string;
       provider_checkout_id: string;
+      provider_payment_id: string | null;
       provider_account_id: string;
     }>(
       `SELECT f.reference, f.amount_rupiah, f.platform_fee_returned_rupiah,
-              o.provider_checkout_id, s.provider_account_id
+              o.provider_checkout_id, o.provider_payment_id, s.provider_account_id
          FROM eventhub.ticket_refund f
          JOIN eventhub.ticket_order o ON o.id = f.order_id AND o.organization_id = f.organization_id
          JOIN eventhub.seller_account s ON s.organization_id = f.organization_id
@@ -474,6 +475,7 @@ async function sendRefund(
       reference: unsent.reference,
       sellerAccountId: unsent.provider_account_id,
       providerCheckoutId: unsent.provider_checkout_id,
+      providerPaymentId: unsent.provider_payment_id,
       amount: Number(unsent.amount_rupiah),
       platformFeeReturned: Number(unsent.platform_fee_returned_rupiah),
     });
@@ -2027,7 +2029,7 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
             out_order_id: string | null;
             out_organization_id: string | null;
             out_event_id: string | null;
-          }>('SELECT * FROM eventhub.apply_payment_event($1, $2, $3, $4, $5, $6, $7)', [
+          }>('SELECT * FROM eventhub.apply_payment_event($1, $2, $3, $4, $5, $6, $7, $8)', [
             gateway.name,
             e.eventId,
             e.outcome,
@@ -2035,6 +2037,7 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
             e.providerCheckoutId,
             e.amount,
             e.occurredAt,
+            e.providerPaymentId,
           ]);
           const r = rows[0]!;
           if (r.out_result === 'unknown_order' && e.outcome === 'paid') {
@@ -2060,6 +2063,14 @@ export function ticketingRoutes(pool: Pool, settings: TicketingSettings): AnyRou
             (r.out_result === 'amount_mismatch' || r.out_result === 'checkout_mismatch')
           ) {
             await raisePaymentAlert(client, r.out_result, gateway.name, e, correlationId);
+          }
+          if (r.out_result === 'second_payment') {
+            // The order keeps its first payment; staff return this one (ADR-0093).
+            const raised = await client.query<{ id: string | null }>(
+              'SELECT eventhub.raise_second_payment_alert($1, $2, $3, $4, $5) AS id',
+              [gateway.name, e.reference, e.providerPaymentId, e.amount, correlationId],
+            );
+            if (!raised.rows[0]!.id) return; // this payment is already known
           }
           if (!r.out_order_id || !r.out_organization_id || r.out_result === 'ignored') return;
           await setTenantContext(client, r.out_organization_id);
